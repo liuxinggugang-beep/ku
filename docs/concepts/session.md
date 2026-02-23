@@ -75,6 +75,25 @@ All session state is **owned by the gateway** (the “master” OpenClaw). UI cl
 
 OpenClaw applies session-store maintenance to keep `sessions.json` and transcript artifacts bounded over time.
 
+OpenClaw also has two lock layers for shared-workspace concurrency:
+
+1. **Session transcript locking** (always on): protects JSONL/session-store writes.
+2. **Workspace mutation locking** (optional): serializes `write`/`edit` tool mutations per target path.
+
+Enable optional workspace mutation locking:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "sharedWorkspaceLocking": {
+        "enabled": true
+      }
+    }
+  }
+}
+```
+
 ### Defaults
 
 - `session.maintenance.mode`: `warn`
