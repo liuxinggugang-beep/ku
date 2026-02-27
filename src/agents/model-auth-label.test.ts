@@ -45,10 +45,11 @@ describe("resolveModelAuthLabel", () => {
       sessionEntry: { authProfileOverride: "github-copilot:default" } as never,
     });
 
-    expect(label).toContain("token ref(env:GITHUB_TOKEN)");
+    expect(label).toContain("token");
+    expect(label).toContain("github-copilot:default");
   });
 
-  it("masks short api-key profile values", () => {
+  it("uses profile display label for api-key profiles", () => {
     const shortSecret = "abc123";
     ensureAuthProfileStoreMock.mockReturnValue({
       version: 1,
@@ -70,7 +71,7 @@ describe("resolveModelAuthLabel", () => {
     });
 
     expect(label).toContain("api-key");
-    expect(label).toContain("...");
+    expect(label).toContain("openai:default");
     expect(label).not.toContain(shortSecret);
   });
 });
