@@ -265,6 +265,75 @@ function createMockState(now: number): CronServiceState {
   } as unknown as CronServiceState;
 }
 
+describe("createJob delivery validation (#27431)", () => {
+  it('accepts delivery: { mode: "none" } for sessionTarget="main"', () => {
+    const now = Date.now();
+    const state = createMockState(now);
+
+    expect(() =>
+      createJob(state, {
+        name: "reminder",
+        enabled: true,
+        schedule: { kind: "at", at: new Date(now + 60_000).toISOString() },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "meeting in 5 minutes" },
+        delivery: { mode: "none" },
+      }),
+    ).not.toThrow();
+  });
+
+  it('accepts delivery: { mode: "none" } for sessionTarget="isolated"', () => {
+    const now = Date.now();
+    const state = createMockState(now);
+
+    expect(() =>
+      createJob(state, {
+        name: "silent-task",
+        enabled: true,
+        schedule: { kind: "at", at: new Date(now + 60_000).toISOString() },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "run silently" },
+        delivery: { mode: "none" },
+      }),
+    ).not.toThrow();
+  });
+
+  it("accepts no delivery for main session", () => {
+    const now = Date.now();
+    const state = createMockState(now);
+
+    expect(() =>
+      createJob(state, {
+        name: "no-delivery",
+        enabled: true,
+        schedule: { kind: "at", at: new Date(now + 60_000).toISOString() },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "ping" },
+      }),
+    ).not.toThrow();
+  });
+
+  it('rejects delivery: { mode: "announce" } for sessionTarget="main"', () => {
+    const now = Date.now();
+    const state = createMockState(now);
+
+    expect(() =>
+      createJob(state, {
+        name: "main-announce",
+        enabled: true,
+        schedule: { kind: "at", at: new Date(now + 60_000).toISOString() },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "ping" },
+        delivery: { mode: "announce", to: "123" },
+      }),
+    ).toThrow('cron channel delivery config is only supported for sessionTarget="isolated"');
+  });
+});
+
 describe("cron stagger defaults", () => {
   it("defaults top-of-hour cron jobs to 5m stagger", () => {
     const now = Date.parse("2026-02-08T10:00:00.000Z");
