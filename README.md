@@ -39,7 +39,7 @@ New install? Start here: [Getting started](https://docs.openclaw.ai/start/gettin
       <a href="https://openai.com/">
         <picture>
           <source media="(prefers-color-scheme: light)" srcset="docs/assets/sponsors/openai-dark.svg">
-          <img src="docs/assets/sponsors/openai.svg" alt="OpenAI" width="24">
+          <img src="docs/assets/sponsors/openai.svg" alt="OpenAI" height="40">
         </picture>
       </a>
     </td>
