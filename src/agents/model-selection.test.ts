@@ -87,6 +87,13 @@ describe("model-selection", () => {
         provider: "openai",
         model: "gpt-5.3-codex-codex",
       });
+      // No-slash with providerExplicit: stored session overrides supply provider
+      // and model separately (e.g. provider="openai", model="gpt-5.3-codex").
+      // This must also skip the auto-remap to openai-codex.
+      expect(parseModelRef("gpt-5.3-codex", "openai", { providerExplicit: true })).toEqual({
+        provider: "openai",
+        model: "gpt-5.3-codex",
+      });
     });
 
     it("should return null for empty strings", () => {

@@ -165,20 +165,27 @@ export function normalizeModelRef(
   return { provider: normalizedProvider, model: normalizedModel };
 }
 
-export function parseModelRef(raw: string, defaultProvider: string): ModelRef | null {
+export function parseModelRef(
+  raw: string,
+  defaultProvider: string,
+  options?: { providerExplicit?: boolean },
+): ModelRef | null {
   const trimmed = raw.trim();
   if (!trimmed) {
     return null;
   }
   const slash = trimmed.indexOf("/");
   if (slash === -1) {
-    return normalizeModelRef(defaultProvider, trimmed);
+    // When the caller explicitly supplies a provider (e.g. stored session overrides),
+    // forward providerExplicit so normalizeModelRef skips auto-remapping (#22819).
+    return normalizeModelRef(defaultProvider, trimmed, options);
   }
   const providerRaw = trimmed.slice(0, slash).trim();
   const model = trimmed.slice(slash + 1).trim();
   if (!providerRaw || !model) {
     return null;
   }
+  // Slash in the model string is always an explicit provider choice.
   return normalizeModelRef(providerRaw, model, { providerExplicit: true });
 }
 
