@@ -32,9 +32,32 @@ New install? Start here: [Getting started](https://docs.openclaw.ai/start/gettin
 
 ## Sponsors
 
-| OpenAI                                                            | Blacksmith                                                                   | Convex                                                                |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| [![OpenAI](docs/assets/sponsors/openai.svg)](https://openai.com/) | [![Blacksmith](docs/assets/sponsors/blacksmith.svg)](https://blacksmith.sh/) | [![Convex](docs/assets/sponsors/convex.svg)](https://www.convex.dev/) |
+<!-- Theme-aware logos: dark variants (-dark.svg) render on light backgrounds -->
+<table>
+  <tr>
+    <td>
+      <a href="https://openai.com/">
+        <picture>
+          <source media="(prefers-color-scheme: light)" srcset="docs/assets/sponsors/openai-dark.svg">
+          <img src="docs/assets/sponsors/openai.svg" alt="OpenAI" width="24">
+        </picture>
+      </a>
+    </td>
+    <td>
+      <a href="https://blacksmith.sh/">
+        <picture>
+          <source media="(prefers-color-scheme: light)" srcset="docs/assets/sponsors/blacksmith-dark.svg">
+          <img src="docs/assets/sponsors/blacksmith.svg" alt="Blacksmith" height="40">
+        </picture>
+      </a>
+    </td>
+    <td>
+      <a href="https://www.convex.dev/">
+        <img src="docs/assets/sponsors/convex.svg" alt="Convex" height="40">
+      </a>
+    </td>
+  </tr>
+</table>
 
 **Subscriptions (OAuth):**
 
