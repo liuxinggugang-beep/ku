@@ -161,9 +161,12 @@ export const OpenClawSchema = z
           })
           .strict()
           .optional(),
-        vars: z.record(z.string(), z.string()).optional(),
+        // Env vars commonly hold secrets (API keys, tokens, credentials),
+        // so both `vars` record values and top-level catchall values are
+        // marked sensitive to ensure consistent redaction in the dashboard.
+        vars: z.record(z.string(), z.string().register(sensitive)).optional(),
       })
-      .catchall(z.string())
+      .catchall(z.string().register(sensitive))
       .optional(),
     wizard: z
       .object({
@@ -728,7 +731,7 @@ export const OpenClawSchema = z
               .object({
                 enabled: z.boolean().optional(),
                 apiKey: SecretInputSchema.optional().register(sensitive),
-                env: z.record(z.string(), z.string()).optional(),
+                env: z.record(z.string(), z.string().register(sensitive)).optional(),
                 config: z.record(z.string(), z.unknown()).optional(),
               })
               .strict(),
