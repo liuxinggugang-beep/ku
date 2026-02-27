@@ -298,4 +298,175 @@ describe("findExtraGatewayServices (linux)", () => {
     const result = await findExtraGatewayServices({ HOME: "/home/user" });
     expect(result).toEqual([]);
   });
+
+  it("detects openclaw in ExecStart with backslash line continuation", async () => {
+    // Systemd allows ExecStart values to span multiple lines using `\` at end of line.
+    // The marker "openclaw" may appear on a continuation line.
+    const continuedUnit = [
+      "[Unit]",
+      "Description=Custom gateway (continued)",
+      "",
+      "[Service]",
+      "ExecStart=/usr/bin/env \\",
+      "  /usr/local/bin/openclaw \\",
+      "  gateway run --port 19123",
+      "Restart=always",
+      "",
+      "[Install]",
+      "WantedBy=default.target",
+    ].join("\n");
+
+    fsMocks.readdir.mockResolvedValue(["custom-continued-gw.service"]);
+    fsMocks.readFile.mockResolvedValue(continuedUnit);
+
+    const result = await findExtraGatewayServices({ HOME: "/home/user" });
+    expect(result).toHaveLength(1);
+    expect(result[0].marker).toBe("openclaw");
+  });
+
+  it("detects legacy marker in ExecStart with backslash continuation", async () => {
+    const continuedLegacy = [
+      "[Unit]",
+      "Description=Legacy bot",
+      "",
+      "[Service]",
+      "ExecStart=/usr/bin/env \\",
+      "  /opt/clawdbot/bin/clawdbot \\",
+      "  gateway run",
+      "Restart=always",
+      "",
+      "[Install]",
+      "WantedBy=default.target",
+    ].join("\n");
+
+    fsMocks.readdir.mockResolvedValue(["legacy-bot.service"]);
+    fsMocks.readFile.mockResolvedValue(continuedLegacy);
+
+    const result = await findExtraGatewayServices({ HOME: "/home/user" });
+    expect(result).toHaveLength(1);
+    expect(result[0].marker).toBe("clawdbot");
+    expect(result[0].legacy).toBe(true);
+  });
+});
+
+describe("findExtraGatewayServices (darwin)", () => {
+  const originalPlatform = process.platform;
+
+  beforeEach(() => {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "darwin",
+    });
+    fsMocks.readdir.mockReset();
+    fsMocks.readFile.mockReset();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: originalPlatform,
+    });
+  });
+
+  it("detects a service using <key>Program</key> instead of ProgramArguments", async () => {
+    // Launchd plists can specify the binary via <key>Program</key><string>...</string>
+    // instead of (or in addition to) <key>ProgramArguments</key>.
+    const programPlist = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0">',
+      "<dict>",
+      "  <key>Label</key>",
+      "  <string>com.custom.gateway</string>",
+      "  <key>Program</key>",
+      "  <string>/usr/local/bin/openclaw</string>",
+      "  <key>RunAtLoad</key>",
+      "  <true/>",
+      "</dict>",
+      "</plist>",
+    ].join("\n");
+
+    fsMocks.readdir.mockResolvedValue(["com.custom.gateway.plist"]);
+    fsMocks.readFile.mockResolvedValue(programPlist);
+
+    const result = await findExtraGatewayServices({ HOME: "/Users/test" });
+    expect(result).toHaveLength(1);
+    expect(result[0].marker).toBe("openclaw");
+    expect(result[0].label).toBe("com.custom.gateway");
+  });
+
+  it("detects a service using ProgramArguments array form", async () => {
+    const argsPlist = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0">',
+      "<dict>",
+      "  <key>Label</key>",
+      "  <string>com.example.extra-gw</string>",
+      "  <key>ProgramArguments</key>",
+      "  <array>",
+      "    <string>/usr/local/bin/openclaw</string>",
+      "    <string>gateway</string>",
+      "    <string>run</string>",
+      "  </array>",
+      "  <key>RunAtLoad</key>",
+      "  <true/>",
+      "</dict>",
+      "</plist>",
+    ].join("\n");
+
+    fsMocks.readdir.mockResolvedValue(["com.example.extra-gw.plist"]);
+    fsMocks.readFile.mockResolvedValue(argsPlist);
+
+    const result = await findExtraGatewayServices({ HOME: "/Users/test" });
+    expect(result).toHaveLength(1);
+    expect(result[0].marker).toBe("openclaw");
+  });
+
+  it("ignores unrelated plist that does not invoke openclaw in Program or ProgramArguments", async () => {
+    // A plist that has "openclaw" only in its WorkingDirectory or other non-command keys
+    const unrelatedPlist = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0">',
+      "<dict>",
+      "  <key>Label</key>",
+      "  <string>com.example.voice-pipeline</string>",
+      "  <key>Program</key>",
+      "  <string>/usr/local/bin/voice-pipeline</string>",
+      "  <key>WorkingDirectory</key>",
+      "  <string>/Users/test/.openclaw/voice</string>",
+      "  <key>RunAtLoad</key>",
+      "  <true/>",
+      "</dict>",
+      "</plist>",
+    ].join("\n");
+
+    fsMocks.readdir.mockResolvedValue(["com.example.voice-pipeline.plist"]);
+    fsMocks.readFile.mockResolvedValue(unrelatedPlist);
+
+    const result = await findExtraGatewayServices({ HOME: "/Users/test" });
+    expect(result).toEqual([]);
+  });
+
+  it("detects legacy clawdbot plist by label", async () => {
+    const legacyPlist = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0">',
+      "<dict>",
+      "  <key>Label</key>",
+      "  <string>com.clawdbot.gateway</string>",
+      "  <key>Program</key>",
+      "  <string>/usr/local/bin/clawdbot</string>",
+      "  <key>RunAtLoad</key>",
+      "  <true/>",
+      "</dict>",
+      "</plist>",
+    ].join("\n");
+
+    fsMocks.readdir.mockResolvedValue(["com.clawdbot.gateway.plist"]);
+    fsMocks.readFile.mockResolvedValue(legacyPlist);
+
+    const result = await findExtraGatewayServices({ HOME: "/Users/test" });
+    expect(result).toHaveLength(1);
+    expect(result[0].marker).toBe("clawdbot");
+    expect(result[0].legacy).toBe(true);
+  });
 });

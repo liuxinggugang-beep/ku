@@ -88,6 +88,51 @@ function detectMarkerFromName(name: string, prefixes: string[]): Marker | null {
 }
 
 /**
+ * Joins systemd ExecStart values that use `\` line continuation into a single
+ * string. Systemd allows splitting long ExecStart values across multiple lines
+ * when each intermediate line ends with `\`.
+ */
+function joinContinuedExecStart(content: string): string {
+  const lines = content.split(/\r?\n/);
+  const parts: string[] = [];
+  let capturing = false;
+  let buffer = "";
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!capturing) {
+      const match = trimmed.match(/^execstart\s*=\s*(.+)/i);
+      if (!match) {
+        continue;
+      }
+      const value = match[1];
+      if (value.endsWith("\\")) {
+        // Continuation: strip trailing backslash, keep collecting
+        buffer = value.slice(0, -1);
+        capturing = true;
+      } else {
+        parts.push(value);
+      }
+    } else {
+      // Inside a continuation block
+      if (trimmed.endsWith("\\")) {
+        buffer += trimmed.slice(0, -1);
+      } else {
+        buffer += trimmed;
+        parts.push(buffer);
+        buffer = "";
+        capturing = false;
+      }
+    }
+  }
+  // Flush any unterminated continuation
+  if (buffer) {
+    parts.push(buffer);
+  }
+  return parts.join(" ");
+}
+
+/**
  * Detects a marker by checking if the service file's ExecStart / command
  * actually invokes a known gateway binary (e.g. `openclaw gateway run`,
  * `clawdbot gateway`, `moltbot`). Avoids false positives from incidental
@@ -95,17 +140,21 @@ function detectMarkerFromName(name: string, prefixes: string[]): Marker | null {
  */
 function detectMarkerFromCommand(content: string): Marker | null {
   const lower = content.toLowerCase();
-  // Extract ExecStart lines (systemd) or look for ProgramArguments (launchd plist)
-  const execStartMatch = lower.match(/execstart\s*=\s*(.+)/);
-  const commandLine = execStartMatch?.[1] ?? "";
 
-  // For launchd plists, look at ProgramArguments content
+  // Extract ExecStart lines (systemd), joining `\` continuations
+  const commandLine = joinContinuedExecStart(lower);
+
+  // For launchd plists, check both <key>Program</key> (single binary path)
+  // and <key>ProgramArguments</key> (array form)
+  const plistProgramMatch = lower.match(/<key>program<\/key>\s*<string>([\s\S]*?)<\/string>/);
+  const plistProgram = plistProgramMatch?.[1] ?? "";
+
   const plistCommandMatch = lower.match(
     /<key>programarguments<\/key>\s*<array>([\s\S]*?)<\/array>/,
   );
   const plistArgs = plistCommandMatch?.[1] ?? "";
 
-  const searchTarget = `${commandLine} ${plistArgs}`;
+  const searchTarget = `${commandLine} ${plistProgram} ${plistArgs}`;
   if (!searchTarget.trim()) {
     return null;
   }
