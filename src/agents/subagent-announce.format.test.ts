@@ -442,6 +442,53 @@ describe("subagent announce formatting", () => {
     expect(msg).not.toContain("[[reply_to:6100]]");
   });
 
+  it("preserves MEDIA and audio_as_voice directives in completion delivery (#24600)", async () => {
+    sessionStore = {
+      "agent:main:subagent:test": {
+        sessionId: "child-session-media",
+        inputTokens: 10,
+        outputTokens: 20,
+        totalTokens: 30,
+      },
+      "agent:main:main": {
+        sessionId: "requester-session",
+      },
+    };
+    chatHistoryMock.mockResolvedValueOnce({
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: "[[reply_to:6100]] Here is the image\nMEDIA: https://example.com/photo.jpg\n[[audio_as_voice]]",
+            },
+          ],
+        },
+      ],
+    });
+    readLatestAssistantReplyMock.mockResolvedValue("");
+
+    const didAnnounce = await runSubagentAnnounceFlow({
+      childSessionKey: "agent:main:subagent:test",
+      childRunId: "run-media-preserve",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      requesterOrigin: { channel: "imessage", to: "+15551234567", accountId: "acct-1" },
+      ...defaultOutcomeAnnounce,
+      expectsCompletionMessage: true,
+    });
+
+    expect(didAnnounce).toBe(true);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const call = sendSpy.mock.calls[0]?.[0] as { params?: Record<string, unknown> };
+    const msg = typeof call?.params?.message === "string" ? call.params.message : "";
+    expect(msg).toContain("Here is the image");
+    expect(msg).toContain("MEDIA: https://example.com/photo.jpg");
+    expect(msg).toContain("[[audio_as_voice]]");
+    expect(msg).not.toContain("[[reply_to:");
+  });
+
   it("suppresses completion delivery when subagent reply is ANNOUNCE_SKIP", async () => {
     const didAnnounce = await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:test",
