@@ -488,7 +488,13 @@ export const DiscordAccountSchema = z
         maxAgeHours: z.number().nonnegative().optional(),
         spawnSubagentSessions: z.boolean().optional(),
         spawnAcpSessions: z.boolean().optional(),
-        autoArchiveDuration: z.number().int().positive().optional(),
+        autoArchiveDuration: z
+          .number()
+          .int()
+          .refine((v) => [60, 1440, 4320, 10080].includes(v), {
+            message: "Must be one of Discord's allowed values: 60, 1440, 4320, 10080 (minutes)",
+          })
+          .optional(),
       })
       .strict()
       .optional(),

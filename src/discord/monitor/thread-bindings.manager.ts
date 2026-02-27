@@ -181,6 +181,8 @@ export function createThreadBindingManager(
     enableSweeper?: boolean;
     idleTimeoutMs?: number;
     maxAgeMs?: number;
+    /** Auto-archive duration (minutes) for newly created threads. Discord allows 60/1440/4320/10080. */
+    autoArchiveDuration?: number;
   } = {},
 ): ThreadBindingManager {
   ensureBindingsLoaded();
@@ -287,6 +289,7 @@ export function createThreadBindingManager(
             token: resolveCurrentToken(),
             channelId,
             threadName: bindParams.threadName?.trim() || threadName,
+            autoArchiveDuration: params.autoArchiveDuration,
           })) ?? undefined;
       }
 

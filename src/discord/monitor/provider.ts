@@ -71,6 +71,7 @@ import { resolveDiscordPresenceUpdate } from "./presence.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 import { runDiscordGatewayLifecycle } from "./provider.lifecycle.js";
 import { resolveDiscordRestFetch } from "./rest-fetch.js";
+import { resolveDiscordThreadAutoArchiveDuration } from "./thread-bindings.config.js";
 import {
   createNoopThreadBindingManager,
   createThreadBindingManager,
@@ -385,6 +386,10 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts = {}) {
         token,
         idleTimeoutMs: threadBindingIdleTimeoutMs,
         maxAgeMs: threadBindingMaxAgeMs,
+        autoArchiveDuration: resolveDiscordThreadAutoArchiveDuration({
+          cfg,
+          accountId: account.accountId,
+        }),
       })
     : createNoopThreadBindingManager(account.accountId);
   if (threadBindingsEnabled) {
