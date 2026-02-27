@@ -34,12 +34,15 @@ function buildMediaLocalRoots(
 
   // On macOS, os.tmpdir() returns /var/folders/.../T (not /tmp), and /tmp is a
   // symlink to /private/tmp. Add both so files in either location are allowed.
-  const sysTmp = os.tmpdir();
-  if (!roots.includes(sysTmp)) {
-    roots.push(sysTmp);
-  }
+  // Gated to darwin to avoid broadening the trust boundary on other platforms.
   if (process.platform === "darwin") {
-    roots.push("/private/tmp");
+    const sysTmp = os.tmpdir();
+    if (!roots.includes(sysTmp)) {
+      roots.push(sysTmp);
+    }
+    if (!roots.includes("/private/tmp")) {
+      roots.push("/private/tmp");
+    }
   }
 
   return roots;
