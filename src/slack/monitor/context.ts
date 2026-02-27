@@ -167,6 +167,8 @@ export function createSlackMonitorContext(params: {
   >();
   const userCache = new Map<string, { name?: string }>();
   const seenMessages = createDedupeCache({ ttlMs: 60_000, maxSize: 500 });
+  // Track channels we've already warned about to avoid noisy repeated warnings.
+  const warnedDroppedChannels = new Set<string>();
 
   const allowFrom = normalizeAllowList(params.allowFrom);
   const groupDmChannels = normalizeAllowList(params.groupDmChannels);
@@ -345,11 +347,15 @@ export function createSlackMonitorContext(params: {
         // Log at warn level so allowlist mismatches are visible without verbose mode.
         // Case-sensitive channel ID mismatches (e.g. config has "c0abc" but Slack
         // sends "C0ABC") used to cause silent drops that were hard to diagnose.
-        const channelLabel = p.channelName ? `${p.channelId} (#${p.channelName})` : p.channelId;
-        logger.warn(
-          { channelId: p.channelId, groupPolicy: params.groupPolicy },
-          `slack: channel event dropped for ${channelLabel} (groupPolicy=${params.groupPolicy}, ${channelMatchMeta}) — verify channel IDs in config match Slack's uppercase format`,
-        );
+        // Limit to one warning per unique channel ID to avoid log noise.
+        if (p.channelId && !warnedDroppedChannels.has(p.channelId)) {
+          warnedDroppedChannels.add(p.channelId);
+          const channelLabel = p.channelName ? `${p.channelId} (#${p.channelName})` : p.channelId;
+          logger.warn(
+            { channelId: p.channelId, groupPolicy: params.groupPolicy },
+            `slack: channel event dropped for ${channelLabel} (groupPolicy=${params.groupPolicy}, ${channelMatchMeta}) — verify channel IDs in config match Slack's uppercase format`,
+          );
+        }
         return false;
       }
       // When groupPolicy is "open", only block channels that are EXPLICITLY denied

@@ -120,8 +120,10 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts = {}) {
 
   // Warn at startup when allowlist policy is active but no channels are configured,
   // since this silently drops all channel events (fail-closed).
+  // Skip the warning when the allowlist policy is a default fallback for a missing
+  // provider config — warnMissingProviderGroupPolicyFallbackOnce already covers that.
   const channelKeysCount = Object.keys(channelsConfig ?? {}).filter((k) => k !== "*").length;
-  if (groupPolicy === "allowlist" && channelKeysCount === 0) {
+  if (groupPolicy === "allowlist" && channelKeysCount === 0 && !providerMissingFallbackApplied) {
     runtime.log?.(
       warn(
         `slack (${account.accountId}): groupPolicy is "allowlist" but no channels are configured — all channel events will be dropped. Add channel entries or set groupPolicy to "open".`,
