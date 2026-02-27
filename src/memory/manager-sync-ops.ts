@@ -861,7 +861,9 @@ export abstract class MemoryManagerSyncOps {
       this.metaSourcesDiffer(meta, configuredSources) ||
       meta.chunkTokens !== this.settings.chunking.tokens ||
       meta.chunkOverlap !== this.settings.chunking.overlap ||
-      (vectorReady && !meta?.vectorDims);
+      // Only require vectorDims when an embedding provider is active; in FTS-only
+      // mode no embeddings are produced, so missing vectorDims is expected.
+      (vectorReady && !!this.provider && !meta?.vectorDims);
     try {
       if (needsFullReindex) {
         if (

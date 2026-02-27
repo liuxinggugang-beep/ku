@@ -90,6 +90,43 @@ describe("FTS-only memory indexing (no embedding provider)", () => {
     expect(status.custom?.searchMode).toBe("fts-only");
   });
 
+  it("does not trigger full reindex on subsequent FTS-only syncs (vector.enabled default)", async () => {
+    // Regression: when vector.enabled is true (default) but no provider exists,
+    // meta.vectorDims is never set, so the next sync treated it as needsFullReindex.
+    const cfg = createCfg();
+    // Override to use vector.enabled: true (production default)
+    cfg.agents!.defaults!.memorySearch!.store = {
+      path: indexPath.replace(".sqlite", "-vec-default.sqlite"),
+      vector: { enabled: true },
+    };
+    const result = await getMemorySearchManager({ cfg, agentId: "main" });
+    expect(result.manager).not.toBeNull();
+    const manager = result.manager as MemoryIndexManager;
+    managersForCleanup.add(manager);
+
+    // First sync: force full index
+    await manager.sync({ reason: "test", force: true });
+    const statusAfterFirst = manager.status();
+    expect(statusAfterFirst.files).toBeGreaterThan(0);
+    expect(statusAfterFirst.chunks).toBeGreaterThan(0);
+
+    // Spy on indexFile to detect if a full reindex happens
+    const indexFileSpy = vi.spyOn(
+      manager as unknown as { indexFile: (...args: unknown[]) => Promise<void> },
+      "indexFile",
+    );
+
+    // Second sync: should be incremental (no-op since nothing changed)
+    await manager.sync({ reason: "test" });
+    expect(indexFileSpy).not.toHaveBeenCalled();
+    indexFileSpy.mockRestore();
+
+    // Counts unchanged
+    const statusAfterSecond = manager.status();
+    expect(statusAfterSecond.files).toBe(statusAfterFirst.files);
+    expect(statusAfterSecond.chunks).toBe(statusAfterFirst.chunks);
+  });
+
   it("returns keyword search results in FTS-only mode", async () => {
     const cfg = createCfg();
     const result = await getMemorySearchManager({ cfg, agentId: "main" });
