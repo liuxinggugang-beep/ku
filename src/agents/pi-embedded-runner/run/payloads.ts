@@ -73,13 +73,17 @@ function resolveToolErrorWarningPolicy(params: {
   if (normalizedToolName === "sessions_send") {
     return { showWarning: false, includeDetails };
   }
-  if (params.suppressToolErrors) {
-    return { showWarning: false, includeDetails };
-  }
   const isMutatingToolError =
     params.lastToolError.mutatingAction ?? isLikelyMutatingToolName(params.lastToolError.toolName);
+  // Always surface mutating tool failures even when suppressToolErrors is set —
+  // users must know when a state-changing action (write, exec, message, etc.)
+  // did not succeed. The stricter suppressToolErrorWarnings flag above is the
+  // escape hatch that suppresses everything, including mutating failures.
   if (isMutatingToolError) {
     return { showWarning: true, includeDetails };
+  }
+  if (params.suppressToolErrors) {
+    return { showWarning: false, includeDetails };
   }
   return {
     showWarning: !params.hasUserFacingReply && !isRecoverableToolError(params.lastToolError.error),
