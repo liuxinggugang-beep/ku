@@ -547,8 +547,24 @@ export function createImageTool(options?: {
               })),
             };
 
+      // Build content blocks: emit MEDIA:<path> lines for local file images
+      // so the TUI can render them inline via pi-tui Image component.
+      const content: (
+        | { type: "text"; text: string }
+        | { type: "image"; data: string; mimeType: string }
+      )[] = [];
+      for (const img of loadedImages) {
+        const src = img.resolvedImage;
+        const isLocal = src && !src.startsWith("data:") && !src.startsWith("http");
+        if (isLocal) {
+          content.push({ type: "text" as const, text: `MEDIA:${src}` });
+          content.push({ type: "image" as const, data: img.base64, mimeType: img.mimeType });
+        }
+      }
+      content.push({ type: "text" as const, text: result.text });
+
       return {
-        content: [{ type: "text", text: result.text }],
+        content,
         details: {
           model: `${result.provider}/${result.model}`,
           ...imageDetails,
