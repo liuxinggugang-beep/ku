@@ -214,17 +214,32 @@ function truncateToolResultToChars(msg: AgentMessage, maxChars: number): AgentMe
   return replaceToolResultText(msg, truncatedText);
 }
 
+/**
+ * Find the start index of the trailing run of tool-result messages at the end
+ * of the array. These are from the most recent turn and must be protected from
+ * compaction so the agent always sees its latest command outputs.
+ */
+function findTrailingToolResultBoundary(messages: AgentMessage[]): number {
+  let i = messages.length;
+  while (i > 0 && isToolResultMessage(messages[i - 1])) {
+    i--;
+  }
+  return i;
+}
+
 function compactExistingToolResultsInPlace(params: {
   messages: AgentMessage[];
   charsNeeded: number;
+  /** Messages at or after this index are protected from compaction. */
+  compactBeforeIndex: number;
 }): number {
-  const { messages, charsNeeded } = params;
+  const { messages, charsNeeded, compactBeforeIndex } = params;
   if (charsNeeded <= 0) {
     return 0;
   }
 
   let reduced = 0;
-  for (let i = 0; i < messages.length; i++) {
+  for (let i = 0; i < compactBeforeIndex; i++) {
     const msg = messages[i];
     if (!isToolResultMessage(msg)) {
       continue;
@@ -287,10 +302,13 @@ function enforceToolResultContextBudgetInPlace(params: {
     return;
   }
 
-  // Compact oldest tool outputs first until the context is back under budget.
+  // Protect the trailing tool results (from the most recent turn) so the agent
+  // always sees its latest command outputs. Only compact older tool results.
+  const compactBeforeIndex = findTrailingToolResultBoundary(messages);
   compactExistingToolResultsInPlace({
     messages,
     charsNeeded: currentChars - contextBudgetChars,
+    compactBeforeIndex,
   });
 }
 
