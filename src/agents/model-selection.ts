@@ -146,10 +146,20 @@ function shouldUseOpenAICodexProvider(provider: string, model: string): boolean 
   );
 }
 
-export function normalizeModelRef(provider: string, model: string): ModelRef {
+export function normalizeModelRef(
+  provider: string,
+  model: string,
+  options?: { providerExplicit?: boolean },
+): ModelRef {
   const normalizedProvider = normalizeProviderId(provider);
   const normalizedModel = normalizeProviderModelId(normalizedProvider, model.trim());
-  if (shouldUseOpenAICodexProvider(normalizedProvider, normalizedModel)) {
+  // Only auto-remap to openai-codex when the provider was inferred (not explicitly
+  // specified by the user). Users who write "openai/gpt-5.3-codex" with a custom
+  // baseUrl expect the request to go through their configured openai provider (#22819).
+  if (
+    !options?.providerExplicit &&
+    shouldUseOpenAICodexProvider(normalizedProvider, normalizedModel)
+  ) {
     return { provider: "openai-codex", model: normalizedModel };
   }
   return { provider: normalizedProvider, model: normalizedModel };
@@ -169,7 +179,7 @@ export function parseModelRef(raw: string, defaultProvider: string): ModelRef | 
   if (!providerRaw || !model) {
     return null;
   }
-  return normalizeModelRef(providerRaw, model);
+  return normalizeModelRef(providerRaw, model, { providerExplicit: true });
 }
 
 export function inferUniqueProviderFromConfiguredModels(params: {
