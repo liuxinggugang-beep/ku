@@ -4,6 +4,7 @@ import { enqueueSystemEvent } from "../../../infra/system-events.js";
 import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
 import { authorizeSlackSystemEventSender } from "../auth.js";
 import type { SlackMonitorContext } from "../context.js";
+import type { SlackMessageHandler } from "../message-handler.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
 
 // Prefix for OpenClaw-generated action IDs to scope our handler
@@ -536,8 +537,11 @@ function registerModalLifecycleHandler(params: {
   });
 }
 
-export function registerSlackInteractionEvents(params: { ctx: SlackMonitorContext }) {
-  const { ctx } = params;
+export function registerSlackInteractionEvents(params: {
+  ctx: SlackMonitorContext;
+  handleSlackMessage?: SlackMessageHandler;
+}) {
+  const { ctx, handleSlackMessage } = params;
   if (typeof ctx.app.action !== "function") {
     return;
   }
@@ -628,21 +632,35 @@ export function registerSlackInteractionEvents(params: { ctx: SlackMonitorContex
         `slack:interaction action=${actionId} type=${actionSummary.actionType ?? "unknown"} user=${userId} channel=${channelId}`,
       );
 
-      // Send a system event to notify the agent about the button click
-      // Pass undefined (not "unknown") to allow proper main session fallback
-      const sessionKey = ctx.resolveSlackSystemEventSessionKey({
-        channelId: channelId,
-        channelType: auth.channelType,
-      });
-
-      // Build context key - only include defined values to avoid "unknown" noise
-      const contextParts = ["slack:interaction", channelId, messageTs, actionId].filter(Boolean);
-      const contextKey = contextParts.join(":");
-
-      enqueueSystemEvent(`Slack interaction: ${JSON.stringify(eventPayload)}`, {
-        sessionKey,
-        contextKey,
-      });
+      // Dispatch as a synthetic inbound message so the session wakes up
+      // immediately — mirroring how Telegram handles callback_query via
+      // buildSyntheticTextMessage + processMessage(forceWasMentioned).
+      if (typeof handleSlackMessage === "function" && channelId) {
+        await handleSlackMessage(
+          {
+            type: "message",
+            user: userId !== "unknown" ? userId : undefined,
+            channel: channelId,
+            text: `Slack interaction: ${JSON.stringify(eventPayload)}`,
+            ts: messageTs ?? String(Date.now() / 1000),
+            thread_ts: threadTs ?? messageTs,
+          },
+          { source: "block_action", wasMentioned: true },
+        );
+      } else {
+        // Fallback: enqueue as a system event when handleSlackMessage is
+        // unavailable or channelId is missing.
+        const sessionKey = ctx.resolveSlackSystemEventSessionKey({
+          channelId: channelId,
+          channelType: auth.channelType,
+        });
+        const contextParts = ["slack:interaction", channelId, messageTs, actionId].filter(Boolean);
+        const contextKey = contextParts.join(":");
+        enqueueSystemEvent(`Slack interaction: ${JSON.stringify(eventPayload)}`, {
+          sessionKey,
+          contextKey,
+        });
+      }
 
       const originalBlocks = typedBody.message?.blocks;
       if (!Array.isArray(originalBlocks) || !channelId || !messageTs) {
