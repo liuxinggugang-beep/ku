@@ -549,6 +549,7 @@ export async function agentCommand(
     );
     let provider = defaultProvider;
     let model = defaultModel;
+    let providerExplicit = false;
     const hasAllowlist = agentCfg?.models && Object.keys(agentCfg.models).length > 0;
     const hasStoredOverride = Boolean(
       sessionEntry?.modelOverride || sessionEntry?.providerOverride,
@@ -615,6 +616,7 @@ export async function agentCommand(
       ) {
         provider = normalizedStored.provider;
         model = normalizedStored.model;
+        providerExplicit = !!storedProviderOverride;
       }
     }
     if (sessionEntry) {
@@ -724,6 +726,7 @@ export async function agentCommand(
         provider,
         model,
         agentDir,
+        providerExplicit,
         fallbacksOverride: effectiveFallbacksOverride,
         run: (providerOverride, modelOverride) => {
           const isFallbackRetry = fallbackAttemptIndex > 0;
