@@ -1192,6 +1192,7 @@ export async function runEmbeddedAttempt(
           sessionId: params.sessionId,
           workspaceDir: params.workspaceDir,
           messageProvider: params.messageProvider ?? undefined,
+          isHeartbeat: params.isHeartbeat,
         };
         const hookResult = await resolvePromptBuildHookResult({
           prompt: params.prompt,
@@ -1306,6 +1307,7 @@ export async function runEmbeddedAttempt(
                   sessionId: params.sessionId,
                   workspaceDir: params.workspaceDir,
                   messageProvider: params.messageProvider ?? undefined,
+                  isHeartbeat: params.isHeartbeat,
                 },
               )
               .catch((err) => {
@@ -1441,6 +1443,7 @@ export async function runEmbeddedAttempt(
                 sessionId: params.sessionId,
                 workspaceDir: params.workspaceDir,
                 messageProvider: params.messageProvider ?? undefined,
+                isHeartbeat: params.isHeartbeat,
               },
             )
             .catch((err) => {
@@ -1501,6 +1504,7 @@ export async function runEmbeddedAttempt(
               sessionId: params.sessionId,
               workspaceDir: params.workspaceDir,
               messageProvider: params.messageProvider ?? undefined,
+              isHeartbeat: params.isHeartbeat,
             },
           )
           .catch((err) => {

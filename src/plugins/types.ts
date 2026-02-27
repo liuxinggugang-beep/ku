@@ -329,6 +329,8 @@ export type PluginHookAgentContext = {
   sessionId?: string;
   workspaceDir?: string;
   messageProvider?: string;
+  /** Whether this run is a periodic heartbeat check (not a user-initiated interaction). */
+  isHeartbeat?: boolean;
 };
 
 // before_model_resolve hook

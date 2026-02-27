@@ -103,4 +103,6 @@ export type RunEmbeddedPiAgentParams = {
   streamParams?: AgentStreamParams;
   ownerNumbers?: string[];
   enforceFinalTag?: boolean;
+  /** Whether this run is a periodic heartbeat check (not user-initiated). */
+  isHeartbeat?: boolean;
 };
