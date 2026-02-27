@@ -48,12 +48,43 @@ describe("stripInlineDirectiveTagsFromMessageForDisplay", () => {
     expect(result?.content).toEqual([{ type: "text", text: "" }]);
   });
 
-  test("returns original message when content is not an array", () => {
+  test("strips directives when content is a string", () => {
+    const input = {
+      role: "assistant",
+      content: "hello [[reply_to_current]] world",
+    };
+    const result = stripInlineDirectiveTagsFromMessageForDisplay(input);
+    expect(result).toBeDefined();
+    expect(result?.content).toBe("hello  world");
+  });
+
+  test("returns original message when string content has no directives", () => {
     const input = {
       role: "assistant",
       content: "plain text",
     };
     const result = stripInlineDirectiveTagsFromMessageForDisplay(input);
     expect(result).toEqual(input);
+  });
+
+  test("strips directives from top-level text field", () => {
+    const input = {
+      role: "assistant",
+      text: "hi [[reply_to:abc-123]] there",
+    };
+    const result = stripInlineDirectiveTagsFromMessageForDisplay(input);
+    expect(result).toBeDefined();
+    expect(result?.text).toBe("hi  there");
+  });
+
+  test("strips directives from both content array and top-level text", () => {
+    const input = {
+      role: "assistant",
+      content: [{ type: "text", text: "a [[audio_as_voice]]" }],
+      text: "b [[reply_to_current]]",
+    };
+    const result = stripInlineDirectiveTagsFromMessageForDisplay(input);
+    expect(result?.content).toEqual([{ type: "text", text: "a " }]);
+    expect(result?.text).toBe("b ");
   });
 });
