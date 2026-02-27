@@ -2,6 +2,12 @@ import { isLoopbackHost, normalizeHostHeader, resolveHostName } from "./net.js";
 
 type OriginCheckResult = { ok: true } | { ok: false; reason: string };
 
+function isChromeExtensionOrigin(origin?: string): boolean {
+  return (
+    typeof origin === "string" && origin.trim().toLowerCase().startsWith("chrome-extension://")
+  );
+}
+
 function parseOrigin(
   originRaw?: string,
 ): { origin: string; host: string; hostname: string } | null {
@@ -50,6 +56,14 @@ export function checkBrowserOrigin(params: {
 
   const requestHostname = resolveHostName(requestHost);
   if (isLoopbackHost(parsedOrigin.hostname) && isLoopbackHost(requestHostname)) {
+    return { ok: true };
+  }
+
+  // Chrome extensions always connect from localhost.  Their origin is
+  // "chrome-extension://<id>" which is not loopback, but the connection
+  // itself originates from the local machine, so treat it as trusted when
+  // the request host resolves to loopback.
+  if (isChromeExtensionOrigin(params.origin) && isLoopbackHost(requestHostname)) {
     return { ok: true };
   }
 
