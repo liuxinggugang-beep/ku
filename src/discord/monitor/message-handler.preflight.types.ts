@@ -31,7 +31,7 @@ export type DiscordMessagePreflightContext = {
   textLimit: number;
   replyToMode: ReplyToMode;
   ackReactionScope: "all" | "direct" | "group-all" | "group-mentions";
-  groupPolicy: "open" | "disabled" | "allowlist" | "listen-only";
+  groupPolicy: "open" | "disabled" | "allowlist";
 
   data: DiscordMessageEvent;
   client: Client;
