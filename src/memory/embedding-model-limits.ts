@@ -13,7 +13,10 @@ const KNOWN_EMBEDDING_MAX_INPUT_TOKENS: Record<string, number> = {
   "voyage:voyage-code-3": 32000,
 };
 
-export function resolveEmbeddingMaxInputTokens(provider: EmbeddingProvider): number {
+export function resolveEmbeddingMaxInputTokens(provider: EmbeddingProvider | null): number {
+  if (!provider) {
+    return DEFAULT_EMBEDDING_MAX_INPUT_TOKENS;
+  }
   if (typeof provider.maxInputTokens === "number") {
     return provider.maxInputTokens;
   }
