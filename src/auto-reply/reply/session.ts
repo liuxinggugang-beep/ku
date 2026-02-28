@@ -332,19 +332,38 @@ export async function initSessionState(params: {
   }
 
   const baseEntry = !isNewSession && freshEntry ? entry : undefined;
+  const preservedEntry = baseEntry ?? entry;
   // Track the originating channel/to for announce routing (subagent announce-back).
-  const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
+  // Synthetic providers (heartbeat/cron/exec events) should not mutate persistent
+  // delivery routing context used for user-originated replies.
+  const providerRaw = String(ctx.Provider ?? "")
+    .trim()
+    .toLowerCase();
+  const isSyntheticProvider =
+    providerRaw === "heartbeat" || providerRaw === "cron-event" || providerRaw === "exec-event";
+
+  const originatingChannelRaw = isSyntheticProvider
+    ? undefined
+    : (ctx.OriginatingChannel as string | undefined);
   const lastChannelRaw = resolveLastChannelRaw({
     originatingChannelRaw,
-    persistedLastChannel: baseEntry?.lastChannel,
+    persistedLastChannel: preservedEntry?.lastChannel,
     sessionKey,
   });
-  const lastToRaw = ctx.OriginatingTo || ctx.To || baseEntry?.lastTo;
-  const lastAccountIdRaw = ctx.AccountId || baseEntry?.lastAccountId;
+  const lastToRaw = isSyntheticProvider
+    ? baseEntry?.lastTo
+    : ctx.OriginatingTo || ctx.To || baseEntry?.lastTo;
+  const lastAccountIdRaw = isSyntheticProvider
+    ? baseEntry?.lastAccountId
+    : ctx.AccountId || baseEntry?.lastAccountId;
   // Only fall back to persisted threadId for thread sessions.  Non-thread
   // sessions (e.g. DM without topics) must not inherit a stale threadId from a
   // previous interaction that happened inside a topic/thread.
-  const lastThreadIdRaw = ctx.MessageThreadId || (isThread ? baseEntry?.lastThreadId : undefined);
+  const lastThreadIdRaw = isSyntheticProvider
+    ? isThread
+      ? baseEntry?.lastThreadId
+      : undefined
+    : ctx.MessageThreadId || (isThread ? baseEntry?.lastThreadId : undefined);
   const deliveryFields = normalizeSessionDeliveryFields({
     deliveryContext: {
       channel: lastChannelRaw,
