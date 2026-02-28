@@ -491,7 +491,8 @@ export function createOpenClawCodingTools(options?: {
             const targets = extractApplyPatchTargets(params)
               .map((target) => path.resolve(workspaceRoot, target))
               .toSorted((a, b) => a.localeCompare(b));
-            const lockTargets = targets.length > 0 ? targets : [workspaceRoot];
+            const dedupedTargets = [...new Set(targets)];
+            const lockTargets = dedupedTargets.length > 0 ? dedupedTargets : [workspaceRoot];
 
             const runWithQueues = async (idx: number): Promise<unknown> => {
               if (idx >= lockTargets.length) {
