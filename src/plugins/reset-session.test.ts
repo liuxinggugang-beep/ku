@@ -281,7 +281,7 @@ describe("api.resetSession", () => {
   it("uses canonical key for cooldown tracking", async () => {
     const rawKey = uniqueKey("raw");
     const canonicalKey = `canonical:${rawKey}`;
-    mockResolveSessionStoreKey.mockReturnValue(canonicalKey);
+    mockResolveSessionStoreKey.mockReturnValueOnce(canonicalKey).mockReturnValueOnce(canonicalKey);
     setupSuccessMock(rawKey);
 
     const result1 = await api.resetSession(rawKey);
