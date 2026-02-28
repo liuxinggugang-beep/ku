@@ -28,7 +28,10 @@ export type LoggerSettings = {
   consoleStyle?: ConsoleStyle;
 };
 
-type LogObj = { date?: Date } & Record<string, unknown>;
+type LogObj = { date?: Date; _meta?: { logLevelName?: string; logLevelId?: number } } & Record<
+  string,
+  unknown
+>;
 
 type ResolvedSettings = {
   level: LogLevel;
@@ -113,6 +116,11 @@ function buildLogger(settings: ResolvedSettings): TsLogger<LogObj> {
 
   logger.attachTransport((logObj: LogObj) => {
     try {
+      // Check if this log level should be written to file
+      const logLevelName = (logObj._meta as { logLevelName?: string })?.logLevelName?.toLowerCase();
+      if (logLevelName && !isFileLogLevelEnabled(logLevelName as LogLevel)) {
+        return;
+      }
       const time = logObj.date?.toISOString?.() ?? new Date().toISOString();
       const line = JSON.stringify({ ...logObj, time });
       const payload = `${line}\n`;
@@ -188,13 +196,16 @@ export function getChildLogger(
   opts?: { level?: LogLevel },
 ): TsLogger<LogObj> {
   const base = getLogger();
-  const minLevel = opts?.level ? levelToMinLevel(opts.level) : undefined;
   const name = bindings ? JSON.stringify(bindings) : undefined;
-  return base.getSubLogger({
+  // Only pass minLevel if explicitly provided; otherwise the sublogger inherits the parent's level
+  const subLoggerOpts: Parameters<typeof base.getSubLogger>[0] = {
     name,
-    minLevel,
     prefix: bindings ? [name ?? ""] : [],
-  });
+  };
+  if (opts?.level) {
+    subLoggerOpts.minLevel = levelToMinLevel(opts.level);
+  }
+  return base.getSubLogger(subLoggerOpts);
 }
 
 // Baileys expects a pino-like logger shape. Provide a lightweight adapter.
