@@ -58,6 +58,12 @@ const ABORT_TRIGGERS = new Set([
   "hoer auf",
   "stopp",
   "pare",
+  // Turkish (tr)
+  "iptal",
+  // Korean (ko)
+  "멈춰",
+  // Italian (it)
+  "fermati",
   "stop openclaw",
   "openclaw stop",
   "stop action",
