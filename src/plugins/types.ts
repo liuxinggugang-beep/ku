@@ -329,6 +329,10 @@ export type PluginHookAgentContext = {
   sessionId?: string;
   workspaceDir?: string;
   messageProvider?: string;
+  /** What triggered this agent run: "user", "heartbeat", "cron", "steer", "memory", "internal". */
+  trigger?: string;
+  /** Resolved message channel identifier (e.g. "telegram", "discord", "whatsapp"). */
+  channelId?: string;
 };
 
 // before_model_resolve hook

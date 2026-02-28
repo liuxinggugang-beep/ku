@@ -301,6 +301,10 @@ export async function runAgentTurnWithFallback(params: {
             groupSpace: params.sessionCtx.GroupSpace?.trim() ?? undefined,
             ...senderContext,
             ...runBaseParams,
+            trigger: params.isHeartbeat ? "heartbeat" : "user",
+            messageChannel:
+              resolveMessageChannel(params.sessionCtx.Surface, params.sessionCtx.Provider) ??
+              undefined,
             prompt: params.commandBody,
             extraSystemPrompt: params.followupRun.run.extraSystemPrompt,
             toolResultFormat: (() => {

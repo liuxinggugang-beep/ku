@@ -103,4 +103,6 @@ export type RunEmbeddedPiAgentParams = {
   streamParams?: AgentStreamParams;
   ownerNumbers?: string[];
   enforceFinalTag?: boolean;
+  /** What triggered this agent run (user message, heartbeat, cron, etc.). Exposed to plugins via hookCtx.trigger. */
+  trigger?: string;
 };
