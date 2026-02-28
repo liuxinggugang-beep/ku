@@ -345,7 +345,7 @@ private const val defaultTalkProvider = "elevenlabs"
     scope.launch {
       delay(500)
       while (tts.isPlaying.value) { delay(200) }
-      drainingTts = null
+      if (drainingTts === tts) drainingTts = null
       _isSpeaking.value = false
       _statusText.value = "Ready"
     }
