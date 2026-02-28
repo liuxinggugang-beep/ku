@@ -100,6 +100,39 @@ describe("failover-error", () => {
     expect(err?.provider).toBe("anthropic");
   });
 
+  it("infers model_not_found from unknown model error messages", () => {
+    expect(
+      resolveFailoverReasonFromError(new Error("Unknown model: anthropic/claude-opus-4-99")),
+    ).toBe("model_not_found");
+    expect(resolveFailoverReasonFromError(new Error("Model not found: openai/gpt-6"))).toBe(
+      "model_not_found",
+    );
+    expect(resolveFailoverReasonFromError({ message: "model_not_found" })).toBe("model_not_found");
+    // Google Gemini format
+    expect(
+      resolveFailoverReasonFromError(
+        new Error("models/gemini-pro-99 is not found for api version v1beta"),
+      ),
+    ).toBe("model_not_found");
+  });
+
+  it("coerces unknown model errors into FailoverError with model_not_found reason", () => {
+    const err = coerceToFailoverError(
+      new Error("Unknown model: anthropic/claude-opus-4-99-nonexistent"),
+      { provider: "anthropic", model: "claude-opus-4-99-nonexistent" },
+    );
+    expect(err).not.toBeNull();
+    expect(err?.name).toBe("FailoverError");
+    expect(err?.reason).toBe("model_not_found");
+    expect(err?.status).toBe(404);
+    expect(err?.provider).toBe("anthropic");
+    expect(err?.model).toBe("claude-opus-4-99-nonexistent");
+  });
+
+  it("resolveFailoverStatus maps model_not_found to 404", () => {
+    expect(resolveFailoverStatus("model_not_found")).toBe(404);
+  });
+
   it("describes non-Error values consistently", () => {
     const described = describeFailoverError(123);
     expect(described.message).toBe("123");
