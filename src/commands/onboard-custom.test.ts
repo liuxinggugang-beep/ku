@@ -96,7 +96,16 @@ describe("promptCustomApiConfig", () => {
 
   it("retries when verification fails", async () => {
     const prompter = createTestPrompter({
-      text: ["http://localhost:11434/v1", "", "bad-model", "good-model", "custom", "", "128000", "4096"],
+      text: [
+        "http://localhost:11434/v1",
+        "",
+        "bad-model",
+        "good-model",
+        "custom",
+        "",
+        "128000",
+        "4096",
+      ],
       select: ["plaintext", "openai", "model"],
     });
     stubFetchSequence([{ ok: false, status: 400 }, { ok: true }]);
@@ -108,7 +117,15 @@ describe("promptCustomApiConfig", () => {
 
   it("detects openai compatibility when unknown", async () => {
     const prompter = createTestPrompter({
-      text: ["https://example.com/v1", "test-key", "detected-model", "custom", "alias", "128000", "4096"],
+      text: [
+        "https://example.com/v1",
+        "test-key",
+        "detected-model",
+        "custom",
+        "alias",
+        "128000",
+        "4096",
+      ],
       select: ["plaintext", "unknown"],
     });
     stubFetchSequence([{ ok: true }]);
@@ -119,7 +136,15 @@ describe("promptCustomApiConfig", () => {
 
   it("uses expanded max_tokens for openai verification probes", async () => {
     const prompter = createTestPrompter({
-      text: ["https://example.com/v1", "test-key", "detected-model", "custom", "alias", "128000", "4096"],
+      text: [
+        "https://example.com/v1",
+        "test-key",
+        "detected-model",
+        "custom",
+        "alias",
+        "128000",
+        "4096",
+      ],
       select: ["plaintext", "openai"],
     });
     const fetchMock = stubFetchSequence([{ ok: true }]);
@@ -174,7 +199,15 @@ describe("promptCustomApiConfig", () => {
 
   it("uses expanded max_tokens for anthropic verification probes", async () => {
     const prompter = createTestPrompter({
-      text: ["https://example.com", "test-key", "detected-model", "custom", "alias", "128000", "4096"],
+      text: [
+        "https://example.com",
+        "test-key",
+        "detected-model",
+        "custom",
+        "alias",
+        "128000",
+        "4096",
+      ],
       select: ["plaintext", "unknown"],
     });
     const fetchMock = stubFetchSequence([{ ok: false, status: 404 }, { ok: true }]);
@@ -247,7 +280,16 @@ describe("promptCustomApiConfig", () => {
   it("aborts verification after timeout", async () => {
     vi.useFakeTimers();
     const prompter = createTestPrompter({
-      text: ["http://localhost:11434/v1", "", "slow-model", "fast-model", "custom", "", "128000", "4096"],
+      text: [
+        "http://localhost:11434/v1",
+        "",
+        "slow-model",
+        "fast-model",
+        "custom",
+        "",
+        "128000",
+        "4096",
+      ],
       select: ["plaintext", "openai", "model"],
     });
 
@@ -272,7 +314,15 @@ describe("promptCustomApiConfig", () => {
   it("stores env SecretRef for custom provider when selected", async () => {
     vi.stubEnv("CUSTOM_PROVIDER_API_KEY", "test-env-key");
     const prompter = createTestPrompter({
-      text: ["https://example.com/v1", "CUSTOM_PROVIDER_API_KEY", "detected-model", "custom", "", "128000", "4096"],
+      text: [
+        "https://example.com/v1",
+        "CUSTOM_PROVIDER_API_KEY",
+        "detected-model",
+        "custom",
+        "",
+        "128000",
+        "4096",
+      ],
       select: ["ref", "env", "openai"],
     });
     const fetchMock = stubFetchSequence([{ ok: true }]);
