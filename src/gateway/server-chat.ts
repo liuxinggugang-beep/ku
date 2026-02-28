@@ -145,6 +145,14 @@ export type ChatRunState = {
   buffers: Map<string, string>;
   deltaSentAt: Map<string, number>;
   abortedRuns: Map<string, number>;
+  /** Text from prior assistant messages within the same run, accumulated at message boundaries. */
+  priorSegments: Map<string, string>;
+  /**
+   * Last raw (pre-strip) text seen per run — used for message-boundary detection.
+   * A new assistant message is detected when the new raw text is non-empty and
+   * does not start with the previous raw text.
+   */
+  rawBuffers: Map<string, string>;
   clear: () => void;
 };
 
@@ -153,12 +161,16 @@ export function createChatRunState(): ChatRunState {
   const buffers = new Map<string, string>();
   const deltaSentAt = new Map<string, number>();
   const abortedRuns = new Map<string, number>();
+  const priorSegments = new Map<string, string>();
+  const rawBuffers = new Map<string, string>();
 
   const clear = () => {
     registry.clear();
     buffers.clear();
     deltaSentAt.clear();
     abortedRuns.clear();
+    priorSegments.clear();
+    rawBuffers.clear();
   };
 
   return {
@@ -166,6 +178,8 @@ export function createChatRunState(): ChatRunState {
     buffers,
     deltaSentAt,
     abortedRuns,
+    priorSegments,
+    rawBuffers,
     clear,
   };
 }
@@ -283,6 +297,7 @@ export function createAgentEventHandler({
     sourceRunId: string,
     seq: number,
     text: string,
+    delta: string,
   ) => {
     const cleaned = stripInlineDirectiveTagsForDisplay(text).text;
     if (!cleaned) {
@@ -291,6 +306,48 @@ export function createAgentEventHandler({
     if (isSilentReplyText(cleaned, SILENT_REPLY_TOKEN)) {
       return;
     }
+    // Detect new-message boundary: when the agent starts a new assistant
+    // message (typically after a tool call), the accumulated text resets.
+    // Snapshot the current buffer as a prior segment so text from earlier
+    // messages is preserved (#28180).
+    //
+    // Two complementary checks, either of which triggers a snapshot:
+    //
+    // 1. Raw-text prefix check: within a single message the agent sends
+    //    monotonically growing cumulative text, so the new raw text must start
+    //    with the previous raw text.  Any raw text that is NOT a prefix-
+    //    extension of the last raw text is a definite boundary.
+    //
+    // 2. Single-shot message_end check: when the agent did not stream any
+    //    deltas during a message (e.g. non-streaming providers, or the
+    //    handleMessageEnd fast-path), it emits a single event where
+    //    delta === text (the full message text is sent as both the cumulative
+    //    text and the delta, with no prior partial chunks).  This is the first
+    //    emission of a brand-new assistant message, so delta === text means
+    //    previousCleaned was "" at emit time — i.e. this is the very first
+    //    update of a fresh message.  If there is already an existing buffer,
+    //    this is definitively a new message after a tool-call boundary, even
+    //    when the new text happens to start with the prior message text.
+    //
+    // Note: a cleaned-text prefix check (!cleaned.startsWith(existing)) is NOT
+    // used here because directive-tag completion mid-stream can cause the
+    // cleaned text to momentarily shrink (a partial tag like "[[reply_to:123"
+    // passes through, then disappears once "[[reply_to:123]]" is complete),
+    // triggering false-positive boundaries in the ACP streaming path.  Check 1
+    // (raw prefix) catches genuine boundaries reliably; check 2 covers the
+    // single-shot case that raw-prefix alone would miss.
+    const existing = chatRunState.buffers.get(clientRunId);
+    const lastRaw = chatRunState.rawBuffers.get(clientRunId);
+    const isBoundary =
+      existing !== undefined &&
+      existing !== "" &&
+      lastRaw !== undefined &&
+      (!text.startsWith(lastRaw) || delta === text);
+    if (isBoundary) {
+      const prior = chatRunState.priorSegments.get(clientRunId);
+      chatRunState.priorSegments.set(clientRunId, prior ? `${prior}\n\n${existing}` : existing);
+    }
+    chatRunState.rawBuffers.set(clientRunId, text);
     chatRunState.buffers.set(clientRunId, cleaned);
     if (shouldHideHeartbeatChatOutput(clientRunId, sourceRunId)) {
       return;
@@ -301,6 +358,9 @@ export function createAgentEventHandler({
       return;
     }
     chatRunState.deltaSentAt.set(clientRunId, now);
+    // Compose full run text from prior segments + current buffer.
+    const prior = chatRunState.priorSegments.get(clientRunId);
+    const fullText = prior ? `${prior}\n\n${cleaned}` : cleaned;
     const payload = {
       runId: clientRunId,
       sessionKey,
@@ -308,7 +368,7 @@ export function createAgentEventHandler({
       state: "delta" as const,
       message: {
         role: "assistant",
-        content: [{ type: "text", text: cleaned }],
+        content: [{ type: "text", text: fullText }],
         timestamp: now,
       },
     };
@@ -324,9 +384,11 @@ export function createAgentEventHandler({
     jobState: "done" | "error",
     error?: unknown,
   ) => {
-    const bufferedText = stripInlineDirectiveTagsForDisplay(
-      chatRunState.buffers.get(clientRunId) ?? "",
-    ).text.trim();
+    const currentBuffer = chatRunState.buffers.get(clientRunId) ?? "";
+    const prior = chatRunState.priorSegments.get(clientRunId);
+    const fullBuffer =
+      prior && currentBuffer ? `${prior}\n\n${currentBuffer}` : (prior ?? currentBuffer);
+    const bufferedText = stripInlineDirectiveTagsForDisplay(fullBuffer).text.trim();
     const normalizedHeartbeatText = normalizeHeartbeatChatFinalText({
       runId: clientRunId,
       sourceRunId,
@@ -337,6 +399,8 @@ export function createAgentEventHandler({
       normalizedHeartbeatText.suppress || isSilentReplyText(text, SILENT_REPLY_TOKEN);
     chatRunState.buffers.delete(clientRunId);
     chatRunState.deltaSentAt.delete(clientRunId);
+    chatRunState.priorSegments.delete(clientRunId);
+    chatRunState.rawBuffers.delete(clientRunId);
     if (jobState === "done") {
       const payload = {
         runId: clientRunId,
@@ -454,7 +518,8 @@ export function createAgentEventHandler({
         nodeSendToSession(sessionKey, "agent", isToolEvent ? toolPayload : agentPayload);
       }
       if (!isAborted && evt.stream === "assistant" && typeof evt.data?.text === "string") {
-        emitChatDelta(sessionKey, clientRunId, evt.runId, evt.seq, evt.data.text);
+        const delta = typeof evt.data.delta === "string" ? evt.data.delta : "";
+        emitChatDelta(sessionKey, clientRunId, evt.runId, evt.seq, evt.data.text, delta);
       } else if (!isAborted && (lifecyclePhase === "end" || lifecyclePhase === "error")) {
         if (chatLink) {
           const finished = chatRunState.registry.shift(evt.runId);
@@ -485,6 +550,8 @@ export function createAgentEventHandler({
         chatRunState.abortedRuns.delete(evt.runId);
         chatRunState.buffers.delete(clientRunId);
         chatRunState.deltaSentAt.delete(clientRunId);
+        chatRunState.priorSegments.delete(clientRunId);
+        chatRunState.rawBuffers.delete(clientRunId);
         if (chatLink) {
           chatRunState.registry.remove(evt.runId, clientRunId, sessionKey);
         }
