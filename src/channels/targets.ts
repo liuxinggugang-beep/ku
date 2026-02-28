@@ -16,6 +16,8 @@ export type MessagingTargetParseOptions = {
 };
 
 export function normalizeTargetId(kind: MessagingTargetKind, id: string): string {
+  // Lowercase the entire key for case-insensitive comparison.
+  // The original case-preserved ID is stored in MessagingTarget.id for API calls.
   return `${kind}:${id}`.toLowerCase();
 }
 
