@@ -11,13 +11,14 @@ import { registerAgentRunContext } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import type { OriginatingChannelType } from "../templating.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
+import { hasRelaySkipToken, isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { resolveRunAuthProfile } from "./agent-runner-utils.js";
 import {
   resolveOriginAccountId,
   resolveOriginMessageProvider,
   resolveOriginMessageTo,
+  resolveRunDeliveryTarget,
 } from "./origin-routing.js";
 import type { FollowupRun } from "./queue.js";
 import {
@@ -69,11 +70,34 @@ export function createFollowupRunner(params: {
    * where the message originated.
    */
   const sendFollowupPayloads = async (payloads: ReplyPayload[], queued: FollowupRun) => {
-    // Check if we should route to originating channel.
     const { originatingChannel, originatingTo } = queued;
-    const shouldRouteToOriginating = isRoutableChannel(originatingChannel) && originatingTo;
+    const hasResolvedRelayOutput = Boolean(
+      queued.relayMode === "read-only" &&
+      queued.relayOutput &&
+      isRoutableChannel(queued.relayOutput.channel) &&
+      queued.relayOutput.to,
+    );
+    const shouldRouteToOriginating =
+      !hasResolvedRelayOutput && isRoutableChannel(originatingChannel) && originatingTo;
+    const routeChannel = hasResolvedRelayOutput
+      ? queued.relayOutput!.channel
+      : shouldRouteToOriginating
+        ? originatingChannel
+        : undefined;
+    const routeTo = hasResolvedRelayOutput
+      ? queued.relayOutput!.to
+      : shouldRouteToOriginating
+        ? originatingTo
+        : undefined;
+    const routeAccountId = hasResolvedRelayOutput
+      ? queued.relayOutput!.accountId
+      : queued.originatingAccountId;
+    const routeThreadId = hasResolvedRelayOutput
+      ? queued.relayOutput!.threadId
+      : queued.originatingThreadId;
+    const shouldRoute = Boolean(routeChannel && routeTo);
 
-    if (!shouldRouteToOriginating && !opts?.onBlockReply) {
+    if (!shouldRoute && !opts?.onBlockReply) {
       logVerbose("followup queue: no onBlockReply handler; dropping payloads");
       return;
     }
@@ -89,17 +113,20 @@ export function createFollowupRunner(params: {
       ) {
         continue;
       }
+      if (queued.relayMode === "read-only" && hasRelaySkipToken(payload.text)) {
+        continue;
+      }
       await typingSignals.signalTextDelta(payload.text);
 
       // Route to originating channel if set, otherwise fall back to dispatcher.
-      if (shouldRouteToOriginating) {
+      if (shouldRoute && routeChannel && routeTo) {
         const result = await routeReply({
           payload,
-          channel: originatingChannel,
-          to: originatingTo,
+          channel: routeChannel,
+          to: routeTo,
           sessionKey: queued.run.sessionKey,
-          accountId: queued.originatingAccountId,
-          threadId: queued.originatingThreadId,
+          accountId: routeAccountId,
+          threadId: routeThreadId,
           cfg: queued.run.config,
         });
         if (!result.ok) {
@@ -117,7 +144,7 @@ export function createFollowupRunner(params: {
           const origin = resolveOriginMessageProvider({
             originatingChannel,
           });
-          if (opts?.onBlockReply && origin && origin === provider) {
+          if (!hasResolvedRelayOutput && opts?.onBlockReply && origin && origin === provider) {
             await opts.onBlockReply(payload);
           }
         }
@@ -140,6 +167,16 @@ export function createFollowupRunner(params: {
       let runResult: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
       let fallbackProvider = queued.run.provider;
       let fallbackModel = queued.run.model;
+      const runDeliveryTarget = resolveRunDeliveryTarget({
+        relayMode: queued.relayMode,
+        relayOutput: queued.relayOutput,
+        originatingChannel: queued.originatingChannel,
+        provider: queued.run.messageProvider,
+        originatingTo: queued.originatingTo,
+        originatingAccountId: queued.originatingAccountId,
+        accountId: queued.run.agentAccountId,
+        originatingThreadId: queued.originatingThreadId,
+      });
       try {
         const fallbackResult = await runWithModelFallback({
           cfg: queued.run.config,
@@ -157,10 +194,10 @@ export function createFollowupRunner(params: {
               sessionId: queued.run.sessionId,
               sessionKey: queued.run.sessionKey,
               agentId: queued.run.agentId,
-              messageProvider: queued.run.messageProvider,
-              agentAccountId: queued.run.agentAccountId,
-              messageTo: queued.originatingTo,
-              messageThreadId: queued.originatingThreadId,
+              messageProvider: runDeliveryTarget.messageProvider,
+              agentAccountId: runDeliveryTarget.accountId,
+              messageTo: runDeliveryTarget.messageTo,
+              messageThreadId: runDeliveryTarget.threadId,
               groupId: queued.run.groupId,
               groupChannel: queued.run.groupChannel,
               groupSpace: queued.run.groupSpace,

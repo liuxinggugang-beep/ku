@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -305,6 +308,314 @@ describe("dispatchReplyFromConfig", () => {
     await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
   });
 
+  it("routes to relayRouting target for read-only channels", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const cfg = {
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "slack" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "slack",
+      Surface: "slack",
+      OriginatingChannel: "slack",
+      OriginatingTo: "channel:C123",
+    });
+
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      expect(opts?.suppressTyping).toBe(true);
+      expect(opts?.typingPolicy).toBe("system_event");
+      return { text: "relayed" } satisfies ReplyPayload;
+    };
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(mocks.routeReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "telegram",
+        to: "telegram:primary",
+      }),
+    );
+  });
+
+  it("matches read-only relay rules using live inbound chat type", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const cfg = {
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "imessage", chatType: "direct" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "imessage",
+      Surface: "imessage",
+      ChatType: "direct",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "imessage:+15550001111",
+    });
+
+    const replyResolver = async () => ({ text: "relayed" }) satisfies ReplyPayload;
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(mocks.routeReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "telegram",
+        to: "telegram:primary",
+      }),
+    );
+  });
+
+  it("does not inherit source account/thread ids for read-only relay targets", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const cfg = {
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "imessage" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "imessage:+15550001111",
+      AccountId: "imessage-account",
+      MessageThreadId: "imessage-thread",
+    });
+
+    const replyResolver = async () => ({ text: "relayed" }) satisfies ReplyPayload;
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    const routed = mocks.routeReply.mock.calls[0]?.[0] as
+      | { accountId?: string; threadId?: string | number }
+      | undefined;
+    expect(routed?.accountId).toBeUndefined();
+    expect(routed?.threadId).toBeUndefined();
+  });
+
+  it("prefers inbound channel over persisted session channel for relay routing", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-read-only-"));
+    const storePath = path.join(tempDir, "sessions.json");
+    const sessionKey = "agent:main:main";
+    fs.writeFileSync(
+      storePath,
+      JSON.stringify({
+        [sessionKey]: {
+          sessionId: "s-1",
+          updatedAt: Date.now(),
+          channel: "telegram",
+        },
+      }),
+      "utf8",
+    );
+
+    try {
+      const cfg = {
+        session: {
+          store: storePath,
+          relayRouting: {
+            targets: {
+              telegramPrimary: {
+                channel: "telegram",
+                to: "telegram:primary",
+              },
+            },
+            rules: [
+              {
+                mode: "read-only",
+                relayTo: "telegramPrimary",
+                match: { channel: "imessage" },
+              },
+            ],
+          },
+        },
+      } as OpenClawConfig;
+      const dispatcher = createDispatcher();
+      const ctx = buildTestCtx({
+        SessionKey: sessionKey,
+        Provider: "imessage",
+        Surface: "imessage",
+        OriginatingChannel: "imessage",
+        OriginatingTo: "imessage:+15555550123",
+      });
+
+      const replyResolver = async () => ({ text: "relayed" }) satisfies ReplyPayload;
+      await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect(mocks.routeReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "telegram",
+          to: "telegram:primary",
+        }),
+      );
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not use persisted session channel when live source channel is missing", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-read-only-"));
+    const storePath = path.join(tempDir, "sessions.json");
+    const sessionKey = "agent:main:main";
+    fs.writeFileSync(
+      storePath,
+      JSON.stringify({
+        [sessionKey]: {
+          sessionId: "s-1",
+          updatedAt: Date.now(),
+          channel: "imessage",
+        },
+      }),
+      "utf8",
+    );
+
+    try {
+      const cfg = {
+        session: {
+          store: storePath,
+          relayRouting: {
+            targets: {
+              telegramPrimary: {
+                channel: "telegram",
+                to: "telegram:primary",
+              },
+            },
+            rules: [
+              {
+                mode: "read-only",
+                relayTo: "telegramPrimary",
+                match: { channel: "imessage" },
+              },
+            ],
+          },
+        },
+      } as OpenClawConfig;
+      const dispatcher = createDispatcher();
+      const ctx = buildTestCtx({
+        SessionKey: sessionKey,
+        OriginatingChannel: undefined,
+        Surface: undefined,
+        Provider: undefined,
+      });
+
+      const replyResolver = vi.fn(async () => ({ text: "relayed" }) as ReplyPayload);
+      await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+      const resolverCtx = (replyResolver.mock.calls as unknown[][])[0]?.[0] as
+        | MsgContext
+        | undefined;
+
+      expect(replyResolver).toHaveBeenCalledTimes(1);
+      expect(resolverCtx?.BodyForAgent ?? "").not.toContain("<read_only_metadata>");
+      expect(mocks.routeReply).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "telegram",
+          to: "telegram:primary",
+        }),
+      );
+      expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers read-only relay target over origin-channel routing", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const cfg = {
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "slack",
+      Surface: "slack",
+      OriginatingChannel: "discord",
+      OriginatingTo: "discord:chan",
+    });
+
+    const replyResolver = async () => ({ text: "relayed" }) satisfies ReplyPayload;
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(mocks.routeReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "telegram",
+        to: "telegram:primary",
+      }),
+    );
+    expect(mocks.routeReply).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "discord",
+        to: "discord:chan",
+      }),
+    );
+  });
+
   it("forces suppressTyping for internal webchat turns", async () => {
     setNoAbort();
     const cfg = emptyConfig;
@@ -580,6 +891,132 @@ describe("dispatchReplyFromConfig", () => {
     expect(streamedText).toContain("hello");
     expect(streamedText).toContain("world");
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it("injects read-only relay metadata XML into ACP prompt text", async () => {
+    setNoAbort();
+    const runtime = createAcpRuntime([{ type: "done" }]);
+    acpMocks.readAcpSessionEntry.mockReturnValue({
+      sessionKey: "agent:codex-acp:session-1",
+      storeSessionKey: "agent:codex-acp:session-1",
+      cfg: {},
+      storePath: "/tmp/mock-sessions.json",
+      entry: {},
+      acp: {
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "runtime:1",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: Date.now(),
+      },
+    });
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
+      id: "acpx",
+      runtime,
+    });
+
+    const cfg = {
+      acp: {
+        enabled: true,
+        dispatch: { enabled: true },
+      },
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "imessage" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "imessage:+15550001111",
+      SenderE164: "+15550001111",
+      SessionKey: "agent:codex-acp:session-1",
+      BodyForAgent: "Test again",
+      CommandBody: "Test again",
+      RawBody: "Test again",
+      Body: "Test again",
+    });
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver: vi.fn() });
+
+    const runTurnArgs = (runtime.runTurn.mock.calls as unknown[][])[0]?.[0] as
+      | { text?: string }
+      | undefined;
+    expect(runTurnArgs?.text).toContain("<read_only_metadata>");
+    expect(runTurnArgs?.text).toContain("<provider>iMessage</provider>");
+    expect(runTurnArgs?.text).toContain("<sender>+15550001111</sender>");
+    expect(runTurnArgs?.text).toContain("<source_to>imessage:+15550001111</source_to>");
+    expect(runTurnArgs?.text).toContain("<chat_type>direct</chat_type>");
+    expect(runTurnArgs?.text).toContain("SKIP_RELAY");
+  });
+
+  it("injects read-only relay metadata XML into in-band BodyForAgent for non-ACP turns", async () => {
+    setNoAbort();
+    const cfg = {
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "imessage" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "imessage:+15550001111",
+      SenderE164: "+15550001111",
+      SessionKey: "agent:main:main",
+      BodyForAgent: "Test again",
+      CommandBody: "Test again",
+      RawBody: "Test again",
+      Body: "Test again",
+    });
+
+    const replyResolver = vi.fn(
+      async (nextCtx: MsgContext) =>
+        ({
+          text: nextCtx.BodyForAgent,
+        }) satisfies ReplyPayload,
+    );
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    const resolverCtx = replyResolver.mock.calls[0]?.[0] as MsgContext | undefined;
+    expect(resolverCtx?.BodyForAgent).toContain("<read_only_metadata>");
+    expect(resolverCtx?.BodyForAgent).toContain("<provider>iMessage</provider>");
+    expect(resolverCtx?.BodyForAgent).toContain("<sender>+15550001111</sender>");
+    expect(resolverCtx?.BodyForAgent).toContain("<source_to>imessage:+15550001111</source_to>");
+    expect(resolverCtx?.BodyForAgent).toContain("<chat_type>direct</chat_type>");
+    expect(resolverCtx?.BodyForAgent).toContain("SKIP_RELAY");
   });
 
   it("posts a one-time resolved-session-id notice in thread after the first ACP turn", async () => {
@@ -1158,6 +1595,147 @@ describe("dispatchReplyFromConfig", () => {
         to: "telegram:thread-1",
       }),
     );
+    expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it("does not inherit source account/thread ids for ACP read-only relay targets", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const runtime = createAcpRuntime([
+      { type: "text_delta", text: "thread chunk" },
+      { type: "done" },
+    ]);
+    acpMocks.readAcpSessionEntry.mockReturnValue({
+      sessionKey: "agent:codex-acp:session-1",
+      storeSessionKey: "agent:codex-acp:session-1",
+      cfg: {},
+      storePath: "/tmp/mock-sessions.json",
+      entry: {},
+      acp: {
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "runtime:1",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: Date.now(),
+      },
+    });
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
+      id: "acpx",
+      runtime,
+    });
+
+    const cfg = {
+      acp: {
+        enabled: true,
+        dispatch: { enabled: true },
+        stream: { coalesceIdleMs: 0, maxChunkChars: 128 },
+      },
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "imessage" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "imessage:+15550001111",
+      AccountId: "imessage-account",
+      MessageThreadId: "imessage-thread",
+      SessionKey: "agent:codex-acp:session-1",
+      BodyForAgent: "write a test",
+    });
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher });
+
+    expect(mocks.routeReply).toHaveBeenCalled();
+    const routed = mocks.routeReply.mock.calls[0]?.[0] as
+      | { accountId?: string; threadId?: string | number }
+      | undefined;
+    expect(routed?.accountId).toBeUndefined();
+    expect(routed?.threadId).toBeUndefined();
+  });
+
+  it("swallows ACP read-only payloads containing SKIP_RELAY", async () => {
+    setNoAbort();
+    mocks.routeReply.mockClear();
+    const runtime = createAcpRuntime([
+      { type: "text_delta", text: "acknowledged\n\nSKIP_RELAY" },
+      { type: "done" },
+    ]);
+    acpMocks.readAcpSessionEntry.mockReturnValue({
+      sessionKey: "agent:codex-acp:session-1",
+      storeSessionKey: "agent:codex-acp:session-1",
+      cfg: {},
+      storePath: "/tmp/mock-sessions.json",
+      entry: {},
+      acp: {
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "runtime:1",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: Date.now(),
+      },
+    });
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
+      id: "acpx",
+      runtime,
+    });
+
+    const cfg = {
+      acp: {
+        enabled: true,
+        dispatch: { enabled: true },
+        stream: { coalesceIdleMs: 0, maxChunkChars: 128 },
+      },
+      session: {
+        relayRouting: {
+          targets: {
+            telegramPrimary: {
+              channel: "telegram",
+              to: "telegram:primary",
+            },
+          },
+          rules: [
+            {
+              mode: "read-only",
+              relayTo: "telegramPrimary",
+              match: { channel: "imessage" },
+            },
+          ],
+        },
+      },
+    } as OpenClawConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "imessage:+15550001111",
+      SessionKey: "agent:codex-acp:session-1",
+      BodyForAgent: "write a test",
+    });
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher });
+
+    expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });

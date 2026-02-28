@@ -1,4 +1,5 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { loadSessionStore, resolveStorePath, type SessionEntry } from "../../config/sessions.js";
 import { logVerbose } from "../../globals.js";
@@ -10,6 +11,7 @@ import {
   logSessionStateChange,
 } from "../../logging/diagnostic.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { resolveSessionRelayRoute } from "../../sessions/relay-routing.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { maybeApplyTtsToPayload, normalizeTtsAutoMode, resolveTtsConfig } from "../../tts/tts.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -19,6 +21,7 @@ import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { formatAbortReplyText, tryFastAbortFromMessage } from "./abort.js";
 import { shouldBypassAcpDispatchForCommand, tryDispatchAcpReply } from "./dispatch-acp.js";
 import { shouldSkipDuplicateInbound } from "./inbound-dedupe.js";
+import { buildReadOnlyRelayContractPrompt } from "./read-only-relay-contract.js";
 import type { ReplyDispatcher, ReplyDispatchKind } from "./reply-dispatcher.js";
 import { shouldSuppressReasoningPayload } from "./reply-payloads.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
@@ -57,6 +60,29 @@ const isInboundAudioContext = (ctx: FinalizedMsgContext): boolean => {
   }
   return AUDIO_HEADER_RE.test(trimmed);
 };
+
+function appendReadOnlyContractToInbound(params: {
+  ctx: FinalizedMsgContext;
+  relayRoute: ReturnType<typeof resolveSessionRelayRoute>;
+}) {
+  const contract = buildReadOnlyRelayContractPrompt({
+    route: params.relayRoute,
+    ctx: params.ctx,
+  });
+  if (!contract) {
+    return;
+  }
+  const appendContract = (value: string): string => {
+    if (value.includes("<read_only_metadata>")) {
+      return value;
+    }
+    const trimmed = value.trim();
+    return trimmed ? `${value}\n\n${contract}` : contract;
+  };
+
+  params.ctx.BodyForAgent = appendContract(params.ctx.BodyForAgent ?? params.ctx.Body ?? "");
+  params.ctx.Body = appendContract(params.ctx.Body ?? params.ctx.BodyForAgent);
+}
 
 const resolveSessionStoreEntry = (
   ctx: FinalizedMsgContext,
@@ -242,37 +268,67 @@ export async function dispatchReplyFromConfig(params: {
     });
   }
 
-  // Check if we should route replies to originating channel instead of dispatcher.
-  // Only route when the originating channel is DIFFERENT from the current surface.
-  // This handles cross-provider routing (e.g., message from Telegram being processed
-  // by a shared session that's currently on Slack) while preserving normal dispatcher
-  // flow when the provider handles its own messages.
+  // Resolve relay routing first so read-only channels always route to the configured
+  // read-write destination instead of the inbound source surface.
   //
   // Debug: `pnpm test src/auto-reply/reply/dispatch-from-config.test.ts`
   const originatingChannel = ctx.OriginatingChannel;
   const originatingTo = ctx.OriginatingTo;
+  const liveSourceChannel = ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider ?? undefined;
+  const liveSourceChatType =
+    normalizeChatType(ctx.ChatType) ?? normalizeChatType(sessionStoreEntry.entry?.chatType);
+  if (!liveSourceChannel) {
+    logVerbose(
+      `dispatch-from-config: relay routing skipped live channel resolution (session=${sessionStoreEntry.sessionKey ?? sessionKey ?? "unknown"})`,
+    );
+  }
   const currentSurface = (ctx.Surface ?? ctx.Provider)?.toLowerCase();
-  const shouldRouteToOriginating = Boolean(
+  const shouldRouteByOrigin = Boolean(
     isRoutableChannel(originatingChannel) && originatingTo && originatingChannel !== currentSurface,
   );
+  const relayRoute = resolveSessionRelayRoute({
+    cfg,
+    entry: sessionStoreEntry.entry,
+    sessionKey: sessionStoreEntry.sessionKey ?? sessionKey,
+    channel: liveSourceChannel,
+    chatType: liveSourceChatType,
+    sourceTo: ctx.OriginatingTo ?? ctx.To,
+    sourceAccountId: ctx.AccountId,
+    sourceThreadId: ctx.MessageThreadId,
+  });
+  appendReadOnlyContractToInbound({ ctx, relayRoute });
+  const hasReadOnlyRoute = relayRoute.mode === "read-only" && Boolean(relayRoute.output);
+  const routeTarget =
+    hasReadOnlyRoute && relayRoute.output
+      ? {
+          channel: relayRoute.output.channel,
+          to: relayRoute.output.to,
+          accountId: relayRoute.output.accountId,
+          threadId: relayRoute.output.threadId,
+        }
+      : shouldRouteByOrigin && originatingChannel && originatingTo
+        ? {
+            channel: originatingChannel,
+            to: originatingTo,
+            accountId: ctx.AccountId,
+            threadId: ctx.MessageThreadId,
+          }
+        : undefined;
+  const shouldRouteReplies = Boolean(routeTarget);
   const shouldSuppressTyping =
-    shouldRouteToOriginating || originatingChannel === INTERNAL_MESSAGE_CHANNEL;
-  const ttsChannel = shouldRouteToOriginating ? originatingChannel : currentSurface;
+    shouldRouteReplies || originatingChannel === INTERNAL_MESSAGE_CHANNEL;
+  const ttsChannel = routeTarget?.channel ?? currentSurface;
 
   /**
    * Helper to send a payload via route-reply (async).
-   * Only used when actually routing to a different provider.
-   * Note: Only called when shouldRouteToOriginating is true, so
-   * originatingChannel and originatingTo are guaranteed to be defined.
+   * Only used when actually routing to a different provider/target.
    */
   const sendPayloadAsync = async (
     payload: ReplyPayload,
     abortSignal?: AbortSignal,
     mirror?: boolean,
   ): Promise<void> => {
-    // TypeScript doesn't narrow these from the shouldRouteToOriginating check,
-    // but they're guaranteed non-null when this function is called.
-    if (!originatingChannel || !originatingTo) {
+    if (!routeTarget) {
       return;
     }
     if (abortSignal?.aborted) {
@@ -280,11 +336,11 @@ export async function dispatchReplyFromConfig(params: {
     }
     const result = await routeReply({
       payload,
-      channel: originatingChannel,
-      to: originatingTo,
+      channel: routeTarget.channel,
+      to: routeTarget.to,
       sessionKey: ctx.SessionKey,
-      accountId: ctx.AccountId,
-      threadId: ctx.MessageThreadId,
+      accountId: routeTarget.accountId,
+      threadId: routeTarget.threadId,
       cfg,
       abortSignal,
       mirror,
@@ -304,14 +360,14 @@ export async function dispatchReplyFromConfig(params: {
       } satisfies ReplyPayload;
       let queuedFinal = false;
       let routedFinalCount = 0;
-      if (shouldRouteToOriginating && originatingChannel && originatingTo) {
+      if (routeTarget) {
         const result = await routeReply({
           payload,
-          channel: originatingChannel,
-          to: originatingTo,
+          channel: routeTarget.channel,
+          to: routeTarget.to,
           sessionKey: ctx.SessionKey,
-          accountId: ctx.AccountId,
-          threadId: ctx.MessageThreadId,
+          accountId: routeTarget.accountId,
+          threadId: routeTarget.threadId,
           cfg,
         });
         queuedFinal = result.ok;
@@ -339,13 +395,8 @@ export async function dispatchReplyFromConfig(params: {
       cfg,
       entry: sessionStoreEntry.entry,
       sessionKey: sessionStoreEntry.sessionKey ?? sessionKey,
-      channel:
-        sessionStoreEntry.entry?.channel ??
-        ctx.OriginatingChannel ??
-        ctx.Surface ??
-        ctx.Provider ??
-        undefined,
-      chatType: sessionStoreEntry.entry?.chatType,
+      channel: liveSourceChannel,
+      chatType: liveSourceChatType,
     });
     if (sendPolicy === "deny" && !bypassAcpForCommand) {
       logVerbose(
@@ -366,9 +417,8 @@ export async function dispatchReplyFromConfig(params: {
       inboundAudio,
       sessionTtsAuto,
       ttsChannel,
-      shouldRouteToOriginating,
-      originatingChannel,
-      originatingTo,
+      routeTarget,
+      relayMode: relayRoute.mode,
       shouldSendToolSummaries,
       bypassForCommand: bypassAcpForCommand,
       recordProcessed,
@@ -400,7 +450,7 @@ export async function dispatchReplyFromConfig(params: {
       requestedPolicy: params.replyOptions?.typingPolicy,
       suppressTyping: params.replyOptions?.suppressTyping === true || shouldSuppressTyping,
       originatingChannel,
-      systemEvent: shouldRouteToOriginating,
+      systemEvent: shouldRouteReplies,
     });
 
     const replyResult = await (params.replyResolver ?? getReplyFromConfig)(
@@ -423,7 +473,7 @@ export async function dispatchReplyFromConfig(params: {
             if (!deliveryPayload) {
               return;
             }
-            if (shouldRouteToOriginating) {
+            if (shouldRouteReplies) {
               await sendPayloadAsync(deliveryPayload, undefined, false);
             } else {
               dispatcher.sendToolResult(deliveryPayload);
@@ -455,7 +505,7 @@ export async function dispatchReplyFromConfig(params: {
               inboundAudio,
               ttsAuto: sessionTtsAuto,
             });
-            if (shouldRouteToOriginating) {
+            if (shouldRouteReplies) {
               await sendPayloadAsync(ttsPayload, context?.abortSignal, false);
             } else {
               dispatcher.sendBlockReply(ttsPayload);
@@ -485,15 +535,15 @@ export async function dispatchReplyFromConfig(params: {
         inboundAudio,
         ttsAuto: sessionTtsAuto,
       });
-      if (shouldRouteToOriginating && originatingChannel && originatingTo) {
+      if (routeTarget) {
         // Route final reply to originating channel.
         const result = await routeReply({
           payload: ttsReply,
-          channel: originatingChannel,
-          to: originatingTo,
+          channel: routeTarget.channel,
+          to: routeTarget.to,
           sessionKey: ctx.SessionKey,
-          accountId: ctx.AccountId,
-          threadId: ctx.MessageThreadId,
+          accountId: routeTarget.accountId,
+          threadId: routeTarget.threadId,
           cfg,
         });
         if (!result.ok) {
@@ -536,14 +586,14 @@ export async function dispatchReplyFromConfig(params: {
             mediaUrl: ttsSyntheticReply.mediaUrl,
             audioAsVoice: ttsSyntheticReply.audioAsVoice,
           };
-          if (shouldRouteToOriginating && originatingChannel && originatingTo) {
+          if (routeTarget) {
             const result = await routeReply({
               payload: ttsOnlyPayload,
-              channel: originatingChannel,
-              to: originatingTo,
+              channel: routeTarget.channel,
+              to: routeTarget.to,
               sessionKey: ctx.SessionKey,
-              accountId: ctx.AccountId,
-              threadId: ctx.MessageThreadId,
+              accountId: routeTarget.accountId,
+              threadId: routeTarget.threadId,
               cfg,
             });
             queuedFinal = result.ok || queuedFinal;

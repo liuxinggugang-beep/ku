@@ -22,6 +22,7 @@ import {
   shouldHandleTextCommands,
 } from "../commands-registry.js";
 import type { FinalizedMsgContext } from "../templating.js";
+import { hasRelaySkipToken } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
 import type { ReplyDispatcher, ReplyDispatchKind } from "./reply-dispatcher.js";
@@ -144,6 +145,13 @@ export type AcpDispatchAttemptResult = {
   counts: Record<ReplyDispatchKind, number>;
 };
 
+export type AcpRouteTarget = {
+  channel: string;
+  to: string;
+  accountId?: string;
+  threadId?: string | number;
+};
+
 export async function tryDispatchAcpReply(params: {
   ctx: FinalizedMsgContext;
   cfg: OpenClawConfig;
@@ -152,9 +160,8 @@ export async function tryDispatchAcpReply(params: {
   inboundAudio: boolean;
   sessionTtsAuto?: TtsAutoMode;
   ttsChannel?: string;
-  shouldRouteToOriginating: boolean;
-  originatingChannel?: string;
-  originatingTo?: string;
+  routeTarget?: AcpRouteTarget;
+  relayMode?: "read-write" | "read-only";
   shouldSendToolSummaries: boolean;
   bypassForCommand: boolean;
   recordProcessed: DispatchProcessedRecorder;
@@ -186,6 +193,9 @@ export async function tryDispatchAcpReply(params: {
     kind: ReplyDispatchKind,
     payload: ReplyPayload,
   ): Promise<boolean> => {
+    if (params.relayMode === "read-only" && hasRelaySkipToken(payload.text)) {
+      return true;
+    }
     if (kind === "block" && payload.text?.trim()) {
       if (acpAccumulatedBlockText.length > 0) {
         acpAccumulatedBlockText += "\n";
@@ -203,14 +213,14 @@ export async function tryDispatchAcpReply(params: {
       ttsAuto: params.sessionTtsAuto,
     });
 
-    if (params.shouldRouteToOriginating && params.originatingChannel && params.originatingTo) {
+    if (params.routeTarget) {
       const result = await routeReply({
         payload: ttsPayload,
-        channel: params.originatingChannel,
-        to: params.originatingTo,
+        channel: params.routeTarget.channel,
+        to: params.routeTarget.to,
         sessionKey: params.ctx.SessionKey,
-        accountId: params.ctx.AccountId,
-        threadId: params.ctx.MessageThreadId,
+        accountId: params.routeTarget.accountId,
+        threadId: params.routeTarget.threadId,
         cfg: params.cfg,
       });
       if (!result.ok) {
