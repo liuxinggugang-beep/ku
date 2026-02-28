@@ -378,6 +378,12 @@ private const val defaultTalkProvider = "elevenlabs"
     val runId = obj["runId"].asStringOrNull() ?: return
     val state = obj["state"].asStringOrNull() ?: return
 
+    // Only speak events for the active session — prevents TTS from other
+    // sessions/channels leaking into voice mode (privacy + correctness).
+    val eventSession = obj["sessionKey"]?.asStringOrNull()
+    val activeSession = mainSessionKey.ifBlank { "main" }
+    if (eventSession != null && eventSession != activeSession) return
+
     // If this is a response we initiated, handle normally below.
     // Otherwise, if ttsOnAllResponses, finish streaming TTS on terminal events.
     val pending = pendingRunId
