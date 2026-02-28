@@ -547,6 +547,102 @@ describe("backward compatibility: peer.kind dm → direct", () => {
   });
 });
 
+describe("allowedChatTypes enforcement (#25963)", () => {
+  test("agent with allowedChatTypes blocks disallowed chat type", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        list: [
+          { id: "dm-only", groupChat: { allowedChatTypes: ["direct"] } },
+          { id: "fallback", default: true },
+        ],
+      },
+      bindings: [{ agentId: "dm-only", match: { channel: "discord", guildId: "g1" } }],
+    };
+    const route = resolveAgentRoute({
+      cfg,
+      channel: "discord",
+      peer: { kind: "group", id: "room-1" },
+      guildId: "g1",
+    });
+    // dm-only is blocked for group chat; should fall back to default
+    expect(route.agentId).toBe("fallback");
+    expect(route.matchedBy).toBe("default");
+    expect(route.blocked).toBeUndefined();
+  });
+
+  test("agent with allowedChatTypes allows matching chat type", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        list: [{ id: "dm-only", groupChat: { allowedChatTypes: ["direct"] } }],
+      },
+      bindings: [{ agentId: "dm-only", match: { channel: "whatsapp" } }],
+    };
+    const route = resolveAgentRoute({
+      cfg,
+      channel: "whatsapp",
+      peer: { kind: "direct", id: "+1000" },
+    });
+    expect(route.agentId).toBe("dm-only");
+    expect(route.blocked).toBeUndefined();
+  });
+
+  test("default agent also blocked returns blocked flag", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        list: [{ id: "main", default: true, groupChat: { allowedChatTypes: ["direct"] } }],
+      },
+    };
+    const route = resolveAgentRoute({
+      cfg,
+      channel: "discord",
+      peer: { kind: "group", id: "room-1" },
+    });
+    expect(route.agentId).toBe("main");
+    expect(route.blocked).toBe(true);
+  });
+
+  test("no allowedChatTypes means all types are allowed (backward compatible)", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        list: [{ id: "main", default: true, groupChat: { mentionPatterns: ["@bot"] } }],
+      },
+    };
+    const route = resolveAgentRoute({
+      cfg,
+      channel: "discord",
+      peer: { kind: "group", id: "room-1" },
+    });
+    expect(route.agentId).toBe("main");
+    expect(route.blocked).toBeUndefined();
+  });
+
+  test("binding tier fallthrough when first match is blocked", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        list: [
+          { id: "groups-only", groupChat: { allowedChatTypes: ["group", "channel"] } },
+          { id: "default-agent", default: true },
+        ],
+      },
+      bindings: [
+        {
+          agentId: "groups-only",
+          match: { channel: "whatsapp", peer: { kind: "direct", id: "+1000" } },
+        },
+      ],
+    };
+    const route = resolveAgentRoute({
+      cfg,
+      channel: "whatsapp",
+      peer: { kind: "direct", id: "+1000" },
+    });
+    // groups-only is blocked for direct; falls back to default-agent
+    expect(route.agentId).toBe("default-agent");
+    expect(route.matchedBy).toBe("default");
+    expect(route.blocked).toBeUndefined();
+  });
+});
+
 describe("role-based agent routing", () => {
   type DiscordBinding = NonNullable<OpenClawConfig["bindings"]>[number];
 
