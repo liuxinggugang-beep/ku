@@ -378,7 +378,6 @@ export class OpenClawApp extends LitElement {
   @state() fsFileContent: string | null = null;
   @state() fsFilePath: string | null = null;
   @state() fsFileLoading = false;
-  @state() fsPathHistory: string[] = [];
 
   // PTY state
   ptyController = new PtyController();

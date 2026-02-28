@@ -21,7 +21,6 @@ function createState(request: RequestFn, overrides: Partial<FilesState> = {}): F
     fsFileContent: null,
     fsFilePath: null,
     fsFileLoading: false,
-    fsPathHistory: [],
     ...overrides,
   };
 }
@@ -109,34 +108,6 @@ describe("loadFsDirectory", () => {
     await loadFsDirectory(state);
 
     expect(request).not.toHaveBeenCalled();
-  });
-
-  it("appends to path history when resolved path differs from requested path", async () => {
-    // The gateway may resolve a symlink or normalize the path, returning a
-    // different canonical path than requested. Only then is history updated.
-    const result: FsListResult = {
-      path: "/home/user/actual-docs",
-      entries: [],
-    };
-    const request = vi.fn(async () => result);
-    const state = createState(request, { fsPathHistory: ["/home"] });
-
-    await loadFsDirectory(state, "/home/user/docs-link");
-
-    expect(state.fsPathHistory).toEqual(["/home", "/home/user/actual-docs"]);
-  });
-
-  it("does not append to path history when resolved path matches requested path", async () => {
-    const result: FsListResult = {
-      path: "/home/user/docs",
-      entries: [],
-    };
-    const request = vi.fn(async () => result);
-    const state = createState(request, { fsPathHistory: ["/home"] });
-
-    await loadFsDirectory(state, "/home/user/docs");
-
-    expect(state.fsPathHistory).toEqual(["/home"]);
   });
 });
 

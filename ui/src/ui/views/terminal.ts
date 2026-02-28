@@ -43,12 +43,7 @@ export function renderTerminal(props: TerminalProps) {
             if (el instanceof HTMLElement && props.ptyController) {
               props.ptyController.mount(el);
               // Auto-spawn once if connected and not yet spawned
-              if (
-                props.connected &&
-                !props.ptySpawned &&
-                !props.ptyError &&
-                !props.ptyController.spawned
-              ) {
+              if (props.connected && !props.ptySpawned && !props.ptyError) {
                 // Defer to avoid triggering state update during render
                 queueMicrotask(() => props.onPtySpawn());
               }

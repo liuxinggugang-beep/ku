@@ -269,7 +269,6 @@ export type AppViewState = {
   fsFileContent: string | null;
   fsFilePath: string | null;
   fsFileLoading: boolean;
-  fsPathHistory: string[];
   // PTY state
   ptyController: PtyController;
   ptySpawned: boolean;

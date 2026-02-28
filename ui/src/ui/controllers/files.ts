@@ -28,7 +28,6 @@ export type FilesState = {
   fsFileContent: string | null;
   fsFilePath: string | null;
   fsFileLoading: boolean;
-  fsPathHistory: string[];
 };
 
 export async function loadFsDirectory(state: FilesState, dirPath?: string): Promise<void> {
@@ -46,9 +45,6 @@ export async function loadFsDirectory(state: FilesState, dirPath?: string): Prom
     const res = await state.client.request<FsListResult>("fs.list", { path: target });
     state.fsPath = res.path;
     state.fsEntries = res.entries;
-    if (dirPath && dirPath !== state.fsPath) {
-      state.fsPathHistory = [...state.fsPathHistory, state.fsPath];
-    }
   } catch (err) {
     state.fsError = String(err);
   } finally {
