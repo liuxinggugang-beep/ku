@@ -41,6 +41,7 @@ import {
 } from "./bot/helpers.js";
 import { resolveTelegramFetch } from "./fetch.js";
 import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
+import { recordSentMessage } from "./sent-message-cache.js";
 
 export type TelegramBotOptions = {
   token: string;
@@ -143,6 +144,41 @@ export function createTelegramBot(opts: TelegramBotOptions) {
 
   const bot = new Bot(opts.token, client ? { client } : undefined);
   bot.api.config.use(apiThrottler());
+
+  // Intercept outgoing API calls to record sent messages for reaction "own" mode filtering.
+  // Without this, wasSentByBot() never returns true because the gateway sends via bot.api
+  // directly, bypassing sendMessageTelegram() which normally calls recordSentMessage().
+  const SEND_METHODS = new Set([
+    "sendMessage",
+    "sendPhoto",
+    "sendAudio",
+    "sendDocument",
+    "sendVideo",
+    "sendAnimation",
+    "sendVoice",
+    "sendVideoNote",
+    "sendSticker",
+    "sendLocation",
+    "sendVenue",
+    "sendContact",
+    "sendPoll",
+    "sendDice",
+    "forwardMessage",
+    "copyMessage",
+  ]);
+  bot.api.config.use(async (prev, method, payload, signal) => {
+    const result = await prev(method, payload, signal);
+    if (SEND_METHODS.has(method) && result.ok) {
+      const p = payload as Record<string, unknown>;
+      const chatId = p.chat_id;
+      const messageId = (result.result as Record<string, unknown> | undefined)?.message_id;
+      if (chatId != null && typeof messageId === "number") {
+        recordSentMessage(chatId as number | string, messageId);
+      }
+    }
+    return result;
+  });
+
   // Catch all errors from bot middleware to prevent unhandled rejections
   bot.catch((err) => {
     runtime.error?.(danger(`telegram bot error: ${formatUncaughtError(err)}`));
