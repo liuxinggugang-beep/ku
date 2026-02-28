@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import os from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { acquireWorkspaceLock, withWorkspaceLock } from "./workspace-lock-manager.js";
@@ -11,6 +12,12 @@ async function makeCaseDir(): Promise<string> {
   const dir = path.join(fixtureRoot, `case-${caseId++}`);
   await fs.mkdir(dir, { recursive: true });
   return dir;
+}
+
+function resolveFileLockPathForTest(targetPath: string): string {
+  const normalizedTarget = path.resolve(targetPath);
+  const digest = createHash("sha256").update(normalizedTarget).digest("hex");
+  return path.join(tmpdir(), "openclaw-workspace-locks", `${digest}.lock`);
 }
 
 describe("workspace lock manager", () => {
@@ -25,7 +32,7 @@ describe("workspace lock manager", () => {
   it("enforces contention for file locks", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "state.json");
-    const lockPath = `${target}.lock`;
+    const lockPath = resolveFileLockPathForTest(target);
 
     const livePayload = {
       pid: process.pid,
@@ -49,7 +56,7 @@ describe("workspace lock manager", () => {
   it("reclaims expired lock even when pid is live if lease is stale", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "state.json");
-    const lockPath = `${target}.lock`;
+    const lockPath = resolveFileLockPathForTest(target);
 
     const expiredButLivePayload = {
       pid: process.pid,
@@ -97,7 +104,7 @@ describe("workspace lock manager", () => {
   it("reclaims expired live-pid locks that lack ownerId metadata", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "legacy.json");
-    const lockPath = `${target}.lock`;
+    const lockPath = resolveFileLockPathForTest(target);
 
     const legacyPayload = {
       pid: process.pid,
@@ -223,7 +230,7 @@ describe("workspace lock manager", () => {
   it("cleans lock artifact when payload write fails", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "write-fail.md");
-    const lockPath = `${target}.lock`;
+    const lockPath = resolveFileLockPathForTest(target);
 
     const openSpy = vi.spyOn(fs, "open").mockImplementation(async (filePath) => {
       await fs.writeFile(String(filePath), "", "utf8");
@@ -277,7 +284,7 @@ describe("workspace lock manager", () => {
       ttlMs: 5_000,
     });
 
-    const expectedLockPath = `${target}.lock`;
+    const expectedLockPath = resolveFileLockPathForTest(target);
     const actualCanonical = await fs
       .realpath(lock.lockPath)
       .catch(() => path.resolve(lock.lockPath));

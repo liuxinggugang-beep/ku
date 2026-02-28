@@ -68,6 +68,20 @@ const TOOL_DENY_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>>
   voice: ["tts"],
 };
 
+const APPLY_PATCH_MUTATION_QUEUE = new Map<string, Promise<unknown>>();
+
+async function enqueueApplyPatchMutation<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  const prior = APPLY_PATCH_MUTATION_QUEUE.get(queueKey) ?? Promise.resolve();
+  const run = prior.then(task, task);
+  const tracked = run.finally(() => {
+    if (APPLY_PATCH_MUTATION_QUEUE.get(queueKey) === tracked) {
+      APPLY_PATCH_MUTATION_QUEUE.delete(queueKey);
+    }
+  });
+  APPLY_PATCH_MUTATION_QUEUE.set(queueKey, tracked);
+  return run;
+}
+
 function normalizeMessageProvider(messageProvider?: string): string | undefined {
   const normalized = messageProvider?.trim().toLowerCase();
   return normalized && normalized.length > 0 ? normalized : undefined;
@@ -450,8 +464,10 @@ export function createOpenClawCodingTools(options?: {
             ...args: Parameters<NonNullable<typeof applyPatchBaseTool>["execute"]>
           ) => {
             const [toolCallId, params, signal, onUpdate] = args;
-            return await withWorkspaceLock(workspaceRoot, { kind: "dir" }, async () => {
-              return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
+            return await enqueueApplyPatchMutation(workspaceRoot, async () => {
+              return await withWorkspaceLock(workspaceRoot, { kind: "dir" }, async () => {
+                return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
+              });
             });
           },
         }
