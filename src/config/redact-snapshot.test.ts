@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   REDACTED_SENTINEL,
   redactConfigSnapshot,
+  rejectPlaceholderSecrets,
   restoreRedactedValues as restoreRedactedValues_orig,
 } from "./redact-snapshot.js";
 import { __test__ } from "./schema.hints.js";
@@ -1025,6 +1026,445 @@ describe("restoreRedactedValues", () => {
     const result = restoreRedactedValues(incoming, original, hints) as typeof incoming;
     expect(result.channels.slack.accounts[0].botToken).toBe("original-token-first-account");
     expect(result.channels.slack.accounts[1].botToken).toBe("user-provided-new-token-value");
+  });
+});
+
+describe("rejectPlaceholderSecrets", () => {
+  // Helper: wrap a placeholder value at a known-sensitive path (ends in "token")
+  function configWithSensitiveValue(value: string) {
+    return { channels: { slack: { botToken: value } } };
+  }
+
+  describe("pattern matching", () => {
+    const placeholders = [
+      ["__OPENCLAW_REDACTED__", "redaction sentinel"],
+      ["REDACTED", "bare REDACTED"],
+      ["xoxb-REDACTED", "Slack-prefixed REDACTED"],
+      ["xapp-REDACTED", "xapp-prefixed REDACTED"],
+      ["REPLACE_ME", "bare REPLACE_ME"],
+      ["xoxb-REPLACE_ME", "Slack-prefixed REPLACE_ME"],
+      ["your-token", "your-token placeholder"],
+      ["your-password", "your-password placeholder"],
+      ["your-api-key", "your-api-key placeholder"],
+      ["paste-your-key", "paste-your-key placeholder"],
+      ["paste-your-token", "paste-your-token placeholder"],
+      ["sk-xxx", "sk-xxx dummy key"],
+      ["sk-xxxx", "sk-xxxx dummy key"],
+      ["<token>", "angle-bracket placeholder"],
+      ["<api-key>", "angle-bracket api-key placeholder"],
+      ["TODO", "TODO sentinel"],
+      ["CHANGEME", "CHANGEME sentinel"],
+      ["FIXME", "FIXME sentinel"],
+      ["test-token", "test-prefixed placeholder"],
+      ["example-password", "example-prefixed placeholder"],
+    ] as const;
+
+    for (const [value, label] of placeholders) {
+      it(`rejects placeholder: ${label} (${value})`, () => {
+        const result = rejectPlaceholderSecrets(configWithSensitiveValue(value));
+        expect(result.ok).toBe(false);
+        expect(result.humanReadableMessage).toContain("channels.slack.botToken");
+      });
+    }
+  });
+
+  describe("false positive checks", () => {
+    const realValues = [
+      ["sk-proj-abcdef1234567890", "real OpenAI key"],
+      ["xoxb-1234567890123-1234567890123-AbCdEf", "real Slack token"],
+      ["your-workspace", "non-secret your- suffix"],
+      ["my-actual-password-123", "real password value"],
+      ["ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "real GitHub token"],
+    ] as const;
+
+    for (const [value, label] of realValues) {
+      it(`allows real value: ${label} (${value})`, () => {
+        const result = rejectPlaceholderSecrets(configWithSensitiveValue(value));
+        expect(result.ok).toBe(true);
+      });
+    }
+  });
+
+  describe("findPlaceholderSecretPath traversal", () => {
+    it("returns correct path for top-level sensitive key with placeholder", () => {
+      const result = rejectPlaceholderSecrets({ token: "REDACTED" });
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain('"token"');
+    });
+
+    it("returns correct path for nested sensitive key", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: { slack: { botToken: "REDACTED" } },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("channels.slack.botToken");
+    });
+
+    it("returns correct path for array items at sensitive paths", () => {
+      // "token[]" matches isSensitivePath because "token" ends with "token"
+      const result = rejectPlaceholderSecrets({
+        token: ["REDACTED"],
+      });
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("token[]");
+    });
+
+    it("returns null for non-sensitive paths", () => {
+      // "displayName" doesn't match any sensitive pattern
+      const result = rejectPlaceholderSecrets({
+        channels: { slack: { displayName: "your-bot" } },
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it("respects sensitive:false hints override", () => {
+      const hints: ConfigUiHints = {
+        "channels.slack.botToken": { sensitive: false },
+      };
+      // Even though "botToken" would match the sensitive pattern,
+      // the hint says it's not sensitive
+      const result = rejectPlaceholderSecrets(
+        { channels: { slack: { botToken: "REDACTED" } } },
+        hints,
+      );
+      expect(result.ok).toBe(true);
+    });
+  });
+
+  describe("integration", () => {
+    it("returns { ok: true } for clean config", () => {
+      const result = rejectPlaceholderSecrets({
+        gateway: { auth: { token: "real-production-token-value" } },
+        channels: { slack: { botToken: "xoxb-real-slack-token-1234" } },
+        models: { providers: { openai: { apiKey: "sk-proj-real-key-here" } } },
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it("returns { ok: false } with humanReadableMessage containing offending path", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: { slack: { botToken: "xoxb-REPLACE_ME" } },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toBeDefined();
+      expect(result.humanReadableMessage).toContain("channels.slack.botToken");
+    });
+
+    it("works with ConfigUiHints marking custom paths as sensitive", () => {
+      const hints: ConfigUiHints = {
+        "custom.mySecret": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets({ custom: { mySecret: "CHANGEME" } }, hints);
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("custom.mySecret");
+    });
+
+    it("works without ConfigUiHints", () => {
+      const result = rejectPlaceholderSecrets({
+        gateway: { auth: { password: "FIXME" } },
+      });
+      expect(result.ok).toBe(false);
+    });
+
+    it("handles empty strings at sensitive paths", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: { slack: { botToken: "" } },
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it("handles null values at sensitive paths", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: { slack: { botToken: null } },
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it("handles numeric values at sensitive paths", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: { slack: { botToken: 12345 } },
+      });
+      expect(result.ok).toBe(true);
+    });
+  });
+
+  describe("P1: propagate sensitivity into nested object values", () => {
+    it("rejects placeholder inside a sensitive object (serviceAccount)", () => {
+      // channels.googlechat.serviceAccount is a sensitive whole-object path.
+      // Nested keys like private_key don't themselves match isSensitivePath,
+      // but they should still be checked because the parent is sensitive.
+      const result = rejectPlaceholderSecrets({
+        channels: {
+          googlechat: {
+            serviceAccount: {
+              type: "service_account",
+              project_id: "my-project",
+              private_key: "REDACTED",
+            },
+          },
+        },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("private_key");
+    });
+
+    it("rejects placeholder deeply nested inside a sensitive object", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: {
+          googlechat: {
+            serviceAccount: {
+              nested: { deep: { value: "REPLACE_ME" } },
+            },
+          },
+        },
+      });
+      expect(result.ok).toBe(false);
+    });
+
+    it("allows real values inside a sensitive object", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: {
+          googlechat: {
+            serviceAccount: {
+              type: "service_account",
+              project_id: "my-project",
+              private_key: "-----BEGIN RSA PRIVATE KEY-----\nreal-key-data\n-----END RSA PRIVATE KEY-----",
+            },
+          },
+        },
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it("rejects placeholder in serviceAccountRef nested values", () => {
+      const result = rejectPlaceholderSecrets({
+        channels: {
+          googlechat: {
+            serviceAccountRef: {
+              credential: "CHANGEME",
+            },
+          },
+        },
+      });
+      expect(result.ok).toBe(false);
+    });
+
+    it("propagates sensitivity via hint-marked sensitive objects", () => {
+      const hints: ConfigUiHints = {
+        "custom.credentials": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        {
+          custom: {
+            credentials: {
+              username: "admin",
+              password: "FIXME",
+            },
+          },
+        },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("password");
+    });
+  });
+
+  describe("P1: apply ConfigUiHints when scanning arrays", () => {
+    it("rejects placeholder in array marked sensitive by hints", () => {
+      const hints: ConfigUiHints = {
+        "custom.secretList[]": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        { custom: { secretList: ["REDACTED"] } },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+    });
+
+    it("allows real values in array marked sensitive by hints", () => {
+      const hints: ConfigUiHints = {
+        "custom.secretList[]": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        { custom: { secretList: ["real-secret-value-123"] } },
+        hints,
+      );
+      expect(result.ok).toBe(true);
+    });
+
+    it("rejects placeholder in array where parent path hint is sensitive", () => {
+      const hints: ConfigUiHints = {
+        "custom.secretList": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        { custom: { secretList: ["CHANGEME"] } },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+    });
+  });
+
+  describe("P1: match wildcard-sensitive hints for intermediate record keys", () => {
+    it("rejects placeholder at plugins.entries.*.apiKey via wildcard hint", () => {
+      const hints: ConfigUiHints = {
+        "plugins.entries.*.apiKey": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        {
+          plugins: {
+            entries: {
+              "voice-call": { apiKey: "REDACTED" },
+            },
+          },
+        },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("apiKey");
+    });
+
+    it("allows real values at wildcard-sensitive hint paths", () => {
+      const hints: ConfigUiHints = {
+        "plugins.entries.*.apiKey": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        {
+          plugins: {
+            entries: {
+              "voice-call": { apiKey: "sk-proj-real-key-abc123" },
+            },
+          },
+        },
+        hints,
+      );
+      expect(result.ok).toBe(true);
+    });
+
+    it("rejects placeholder at skills.entries.*.apiKey via wildcard hint", () => {
+      const hints: ConfigUiHints = {
+        "skills.entries.*.apiKey": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        {
+          skills: {
+            entries: {
+              "my-skill": { apiKey: "your-api-key" },
+            },
+          },
+        },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+    });
+
+    it("rejects placeholder at deeply nested wildcard path", () => {
+      const hints: ConfigUiHints = {
+        "plugins.entries.*.config.twilio.authToken": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        {
+          plugins: {
+            entries: {
+              "voice-call": {
+                config: { twilio: { authToken: "REPLACE_ME" } },
+              },
+            },
+          },
+        },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("authToken");
+    });
+  });
+
+  describe("P1: wildcardVariants depth bound prevents DoS", () => {
+    it("does not hang on deeply nested config payloads (>20 segments)", () => {
+      // Build a config object with 30 levels of nesting, ending in a sensitive key.
+      // Without the depth bound in wildcardVariants, this would generate 2^30
+      // (~1 billion) combinations and stall the event loop.
+      const keys = Array.from({ length: 30 }, (_, i) => `level${i}`);
+      let obj: Record<string, unknown> = { token: "REPLACE_ME" };
+      for (let i = keys.length - 1; i >= 0; i--) {
+        obj = { [keys[i]]: obj };
+      }
+
+      const hints: ConfigUiHints = {
+        [`${keys.join(".")}.token`]: { sensitive: true },
+      };
+
+      // Should complete promptly (well under 1 second) instead of hanging
+      const start = performance.now();
+      const result = rejectPlaceholderSecrets(obj, hints);
+      const elapsed = performance.now() - start;
+
+      // The placeholder should still be detected even with the fallback
+      // linear variant strategy
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("token");
+      // Sanity: must complete in reasonable time (< 2s); without the fix
+      // this would take minutes/hours
+      expect(elapsed).toBeLessThan(2000);
+    });
+
+    it("still generates full 2^n variants for shallow paths", () => {
+      // Paths with <= 12 segments should still get the full enumeration
+      const hints: ConfigUiHints = {
+        "a.*.c.*.token": { sensitive: true },
+      };
+      const result = rejectPlaceholderSecrets(
+        { a: { x: { c: { y: { token: "REDACTED" } } } } },
+        hints,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.humanReadableMessage).toContain("token");
+    });
+  });
+
+  describe("P2: sensitive:false hints override parent and pattern sensitivity", () => {
+    it("allows placeholder at path marked sensitive:false even if pattern matches", () => {
+      const hints: ConfigUiHints = {
+        "channels.slack.botToken": { sensitive: false },
+      };
+      const result = rejectPlaceholderSecrets(
+        { channels: { slack: { botToken: "REDACTED" } } },
+        hints,
+      );
+      expect(result.ok).toBe(true);
+    });
+
+    it("allows placeholder at path marked sensitive:false via wildcard hint", () => {
+      const hints: ConfigUiHints = {
+        "custom.*.token": { sensitive: false },
+      };
+      const result = rejectPlaceholderSecrets(
+        { custom: { myService: { token: "REDACTED" } } },
+        hints,
+      );
+      expect(result.ok).toBe(true);
+    });
+
+    it("sensitive:false overrides parent sensitivity propagation", () => {
+      const hints: ConfigUiHints = {
+        "channels.googlechat.serviceAccount": { sensitive: true },
+        "channels.googlechat.serviceAccount.type": { sensitive: false },
+      };
+      // type is explicitly non-sensitive even though parent is sensitive
+      const result = rejectPlaceholderSecrets(
+        {
+          channels: {
+            googlechat: {
+              serviceAccount: {
+                type: "CHANGEME",
+                private_key: "real-key-value",
+              },
+            },
+          },
+        },
+        hints,
+      );
+      expect(result.ok).toBe(true);
+    });
   });
 });
 

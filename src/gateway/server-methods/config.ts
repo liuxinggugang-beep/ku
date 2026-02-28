@@ -15,6 +15,7 @@ import { applyMergePatch } from "../../config/merge-patch.js";
 import {
   redactConfigObject,
   redactConfigSnapshot,
+  rejectPlaceholderSecrets,
   restoreRedactedValues,
 } from "../../config/redact-snapshot.js";
 import { buildConfigSchema, type ConfigSchemaResponse } from "../../config/schema.js";
@@ -135,6 +136,20 @@ function parseValidateConfigFromRawOrRespond(
       false,
       undefined,
       errorShape(ErrorCodes.INVALID_REQUEST, restored.humanReadableMessage ?? "invalid config"),
+    );
+    return null;
+  }
+  // Guard: reject obvious placeholder/example secrets before writing to disk.
+  // This prevents redacted template payloads from silently overwriting real credentials.
+  const placeholderCheck = rejectPlaceholderSecrets(restored.result, schema.uiHints);
+  if (!placeholderCheck.ok) {
+    respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        placeholderCheck.humanReadableMessage ?? "placeholder secret in config",
+      ),
     );
     return null;
   }
@@ -326,10 +341,48 @@ export const configHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const merged = applyMergePatch(snapshot.config, parsedRes.parsed, {
+    const schemaPatch = loadSchemaWithPlugins();
+    // Restore redacted sentinels in the patch *before* merging, so we can
+    // check only the fields the caller is actually changing for placeholders.
+    // This avoids false positives from existing placeholder-like values in
+    // untouched parts of the config (P2: config.patch scope).
+    const restoredPatch = restoreRedactedValues(
+      parsedRes.parsed,
+      snapshot.config,
+      schemaPatch.uiHints,
+    );
+    if (!restoredPatch.ok) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          restoredPatch.humanReadableMessage ?? "invalid config",
+        ),
+      );
+      return;
+    }
+    // Guard: reject obvious placeholder/example secrets before writing to disk.
+    // Only check the patch input (not the entire merged config) so existing
+    // placeholder-like values in untouched fields don't cause spurious errors.
+    const placeholderCheckPatch = rejectPlaceholderSecrets(
+      restoredPatch.result,
+      schemaPatch.uiHints,
+    );
+    if (!placeholderCheckPatch.ok) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          placeholderCheckPatch.humanReadableMessage ?? "placeholder secret in config",
+        ),
+      );
+      return;
+    }
+    const merged = applyMergePatch(snapshot.config, restoredPatch.result as Record<string, unknown>, {
       mergeObjectArraysById: true,
     });
-    const schemaPatch = loadSchemaWithPlugins();
     const restoredMerge = restoreRedactedValues(merged, snapshot.config, schemaPatch.uiHints);
     if (!restoredMerge.ok) {
       respond(

@@ -360,6 +360,230 @@ export type RedactionResult = {
 };
 
 /**
+ * Patterns that indicate an obvious placeholder/example secret value.
+ * Matched case-insensitively against string values at sensitive config paths.
+ *
+ * Covers the most common forms seen in documentation examples and redacted
+ * template payloads (e.g. xoxb-REDACTED, xapp-REPLACE_ME, your-token-here).
+ */
+const PLACEHOLDER_SECRET_PATTERNS: RegExp[] = [
+  // OpenClaw redaction sentinel (shouldn't remain after restoreRedactedValues, but guard anyway)
+  /^__OPENCLAW_REDACTED__$/,
+  // Bare REDACTED or with common Slack-style prefix (xoxb-REDACTED, xapp-REDACTED, etc.)
+  /^(?:[a-z]+-)*REDACTED$/i,
+  // REPLACE_ME variants (xoxb-REPLACE_ME, xapp-REPLACE_ME, plain REPLACE_ME)
+  /^(?:[a-z]+-)*REPLACE_ME$/i,
+  // Docs/template placeholders: your-token, your-password, your-api-key, your-secret, etc.
+  // Tightened to known secret suffixes to avoid false positives on e.g. "your-workspace"
+  /^your-(token|password|api[_-]?key|secret|credential|auth|bot[_-]?token)[\w-]*$/i,
+  // paste-your-* variants (paste-your-key, paste-your-token)
+  /^paste-your-[a-z][\w-]*$/i,
+  // sk-xxx / sk-yyy style dummy keys used in documentation
+  /^sk-x{2,}$/i,
+  // Angle-bracket placeholders common in docs (e.g. <token>, <api-key>)
+  /^<[a-z][\w-]*>$/i,
+  // Common sentinel values
+  /^(?:TODO|CHANGEME|FIXME)$/,
+  // Test/example/dummy prefixed placeholders (e.g. test-token, example-password)
+  /^(?:test|example|sample|dummy|fake)-(?:token|password|api[_-]?key|secret|credential|auth)[\w-]*$/i,
+];
+
+function isPlaceholderSecretValue(value: string): boolean {
+  const trimmed = value.trim();
+  return PLACEHOLDER_SECRET_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+/**
+ * Maximum number of path segments for which we enumerate all 2^n wildcard
+ * combinations.  Beyond this threshold the function falls back to a linear
+ * set of variants (exact path + single-segment wildcards) to prevent
+ * exponential CPU usage on deeply nested payloads.  12 segments -> 4 096
+ * variants, which is a comfortable upper bound for real-world config shapes.
+ */
+const WILDCARD_MAX_SEGMENTS = 12;
+
+/**
+ * Generate all wildcard-expanded variants of a dotted config path.
+ * For "a.b.c" returns ["a.b.c", "a.b.*", "a.*.c", "*.b.c", "a.*.*", "*.b.*", "*.*.c", "*.*.*"].
+ * For single-segment paths, returns [path, "*"].
+ * Used to match hints like "plugins.entries.*.apiKey" when the concrete path
+ * is "plugins.entries.voice-call.apiKey".
+ *
+ * When the number of segments exceeds {@link WILDCARD_MAX_SEGMENTS} the full
+ * 2^n enumeration is skipped to avoid exponential blowup (a path with 30
+ * segments would otherwise produce >1 billion variants).  Instead the
+ * function returns the exact path plus one variant per segment with that
+ * segment replaced by "*", which still matches all single-wildcard hint
+ * patterns used in practice.
+ */
+function wildcardVariants(path: string): string[] {
+  const parts = path.split(".");
+  if (parts.length <= 1) {
+    return [path];
+  }
+
+  // For paths with many segments, fall back to a linear set of variants
+  // instead of the full 2^n enumeration to prevent CPU-bound stalls.
+  if (parts.length > WILDCARD_MAX_SEGMENTS) {
+    const variants: string[] = [path];
+    for (let i = 0; i < parts.length; i++) {
+      const segments = parts.slice();
+      segments[i] = "*";
+      variants.push(segments.join("."));
+    }
+    // Also include the all-wildcards variant
+    variants.push(parts.map(() => "*").join("."));
+    return variants;
+  }
+
+  // Generate 2^n combinations (each segment can be itself or "*")
+  const count = 1 << parts.length;
+  const variants: string[] = [];
+  for (let mask = 0; mask < count; mask++) {
+    const segments: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      segments.push(mask & (1 << i) ? "*" : parts[i]);
+    }
+    variants.push(segments.join("."));
+  }
+  return variants;
+}
+
+/**
+ * Check if any wildcard variant of the path is marked sensitive in hints.
+ * Returns true if any variant has sensitive === true.
+ */
+function isHintSensitive(hints: ConfigUiHints | undefined, path: string): boolean {
+  if (!hints) return false;
+  for (const variant of wildcardVariants(path)) {
+    if (hints[variant]?.sensitive === true) return true;
+  }
+  return false;
+}
+
+/**
+ * Check if any wildcard variant of the path is explicitly non-sensitive in hints.
+ * Returns true if any variant has sensitive === false.
+ */
+function isHintExplicitlyNonSensitive(hints: ConfigUiHints | undefined, path: string): boolean {
+  if (!hints) return false;
+  for (const variant of wildcardVariants(path)) {
+    if (hints[variant]?.sensitive === false) return true;
+  }
+  return false;
+}
+
+/**
+ * Check if any wildcard variant of the array-suffixed path is sensitive in hints.
+ * Needed for "customArray[]" style paths from ConfigUiHints.
+ */
+function isArrayPathHintSensitive(hints: ConfigUiHints | undefined, arrayPath: string): boolean {
+  if (!hints) return false;
+  // arrayPath looks like "foo.bar[]"; check both "foo.bar[]" and wildcard variants
+  // Also check the base path without "[]" since hints may mark the parent
+  const basePath = arrayPath.endsWith("[]") ? arrayPath.slice(0, -2) : arrayPath;
+  for (const variant of wildcardVariants(arrayPath)) {
+    if (hints[variant]?.sensitive === true) return true;
+  }
+  for (const variant of wildcardVariants(basePath)) {
+    if (hints[variant]?.sensitive === true) return true;
+  }
+  return false;
+}
+
+/**
+ * Deep-walk `config` and collect the first sensitive path that contains an
+ * obvious placeholder secret value (e.g. "REDACTED", "your-token", etc.).
+ * Returns `null` when no placeholder is found.
+ *
+ * @param parentSensitive When true, the parent node was determined to be
+ *   sensitive (e.g. a serviceAccount object). All leaf strings inside inherit
+ *   that sensitivity without needing their own path match.
+ */
+function findPlaceholderSecretPath(
+  obj: unknown,
+  prefix: string,
+  hints: ConfigUiHints | undefined,
+  parentSensitive = false,
+): string | null {
+  if (obj === null || obj === undefined || typeof obj !== "object") {
+    return null;
+  }
+  if (Array.isArray(obj)) {
+    const path = `${prefix}[]`;
+    // Check sensitivity via hints (including wildcard variants) and pattern guessing.
+    // Explicit sensitive:false overrides parent propagation and pattern guessing.
+    const hintSens = isArrayPathHintSensitive(hints, path);
+    const hintNonSens = isHintExplicitlyNonSensitive(hints, path);
+    const guessSens = !hintSens && !hintNonSens && isSensitivePath(path);
+    const arraySensitive = hintNonSens ? false : parentSensitive || hintSens || guessSens;
+    for (const item of obj) {
+      if (typeof item === "string" && arraySensitive && isPlaceholderSecretValue(item)) {
+        return path;
+      }
+      const nested = findPlaceholderSecretPath(item, path, hints, arraySensitive);
+      if (nested) {
+        return nested;
+      }
+    }
+    return null;
+  }
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    // Determine whether this path is sensitive via hints (with wildcard matching) or pattern guessing.
+    const hintSens = isHintSensitive(hints, path);
+    const hintNonSens = isHintExplicitlyNonSensitive(hints, path);
+    // Explicit sensitive:false in hints overrides both parent propagation and pattern guessing.
+    const guessSens = !hintSens && !hintNonSens && isSensitivePath(path);
+    const sensitive = hintNonSens ? false : parentSensitive || hintSens || guessSens;
+
+    if (sensitive && typeof value === "string" && isPlaceholderSecretValue(value)) {
+      return path;
+    }
+    // Propagate sensitivity into children: if this node is a sensitive object
+    // (e.g. serviceAccount), all nested strings inherit sensitivity.
+    const childSensitive =
+      sensitive && typeof value === "object" && value !== null && !Array.isArray(value)
+        ? isWholeObjectSensitivePath(path) || hintSens
+        : false;
+    const nested = findPlaceholderSecretPath(
+      value,
+      path,
+      hints,
+      parentSensitive || childSensitive,
+    );
+    if (nested) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+/**
+ * Guard called by config.apply and config.patch before writing to disk.
+ *
+ * Returns `{ ok: false, humanReadableMessage }` if any sensitive config path
+ * contains an obvious placeholder value (e.g. "REDACTED", "your-token",
+ * "xoxb-REPLACE_ME"). This prevents redacted template payloads from silently
+ * overwriting real production credentials.
+ *
+ * Returns `{ ok: true }` when no placeholder is detected.
+ */
+export function rejectPlaceholderSecrets(
+  config: unknown,
+  hints?: ConfigUiHints,
+): Pick<RedactionResult, "ok" | "humanReadableMessage"> {
+  const badPath = findPlaceholderSecretPath(config, "", hints);
+  if (badPath) {
+    return {
+      ok: false,
+      humanReadableMessage: `Placeholder secret detected at "${badPath}": use a real value, an env-var reference like \${ENV_VAR}, or retain the existing value via config.patch`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
  * Deep-walk `incoming` and replace any {@link REDACTED_SENTINEL} values
  * (on sensitive paths) with the corresponding value from `original`.
  *
