@@ -33,7 +33,15 @@ describe("workspace lock manager", () => {
   it("enforces contention for file locks", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "state.json");
-    const lockPath = resolveFileLockPathForTest(target);
+
+    const probe = await acquireWorkspaceLock(target, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+    const lockPath = probe.lockPath;
+    await probe.release();
 
     const livePayload = {
       pid: process.pid,
