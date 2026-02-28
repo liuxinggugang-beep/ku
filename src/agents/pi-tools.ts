@@ -2,6 +2,7 @@ import path from "node:path";
 import { codingTools, createReadTool, readTool } from "@mariozechner/pi-coding-agent";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ToolLoopDetectionConfig } from "../config/types.tools.js";
+import { resolvePathViaExistingAncestor } from "../infra/boundary-path.js";
 import { resolveMergedSafeBinProfileFixtures } from "../infra/exec-safe-bin-runtime-policy.js";
 import { acquireWorkspaceLock } from "../infra/workspace-lock-manager.js";
 import { logWarn } from "../logger.js";
@@ -488,10 +489,13 @@ export function createOpenClawCodingTools(options?: {
             ...args: Parameters<NonNullable<typeof applyPatchBaseTool>["execute"]>
           ) => {
             const [toolCallId, params, signal, onUpdate] = args;
-            const targets = extractApplyPatchTargets(params)
+            const targetCandidates = extractApplyPatchTargets(params)
               .map((target) => path.resolve(workspaceRoot, target))
               .toSorted((a, b) => a.localeCompare(b));
-            const dedupedTargets = [...new Set(targets)];
+            const canonicalTargets = await Promise.all(
+              targetCandidates.map((target) => resolvePathViaExistingAncestor(target)),
+            );
+            const dedupedTargets = [...new Set(canonicalTargets)];
             const lockTargets = dedupedTargets.length > 0 ? dedupedTargets : [workspaceRoot];
 
             const runWithQueues = async (idx: number): Promise<unknown> => {

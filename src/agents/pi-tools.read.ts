@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import { createEditTool, createReadTool, createWriteTool } from "@mariozechner/pi-coding-agent";
+import { resolvePathViaExistingAncestor } from "../infra/boundary-path.js";
 import { SafeOpenError, openFileWithinRoot, writeFileWithinRoot } from "../infra/fs-safe.js";
 import { withWorkspaceLock } from "../infra/workspace-lock-manager.js";
 import { detectMime } from "../media/mime.js";
@@ -592,16 +593,7 @@ async function canonicalizeMutationLockTarget(params: {
   const resolved = resolvedFromSandbox
     ? path.resolve(resolvedFromSandbox)
     : path.resolve(params.root, mapped);
-  try {
-    return await fs.realpath(resolved);
-  } catch {
-    try {
-      const realDir = await fs.realpath(path.dirname(resolved));
-      return path.join(realDir, path.basename(resolved));
-    } catch {
-      return resolved;
-    }
-  }
+  return await resolvePathViaExistingAncestor(resolved);
 }
 
 export function wrapToolMutationLock(
