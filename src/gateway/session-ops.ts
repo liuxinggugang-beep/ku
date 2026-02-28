@@ -9,6 +9,7 @@ import {
   updateSessionStore,
   type SessionEntry,
 } from "../config/sessions.js";
+import { loadSessionStore } from "../config/sessions/store.js";
 import { unbindThreadBindingsBySessionKey } from "../discord/monitor/thread-bindings.js";
 import { logVerbose } from "../globals.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -77,7 +78,22 @@ export async function resetSessionByKey(params: {
 
   const cfg = loadConfig();
   const target = resolveGatewaySessionStoreTarget({ cfg, key });
-  const { entry, legacyKey, canonicalKey } = loadSessionEntry(key);
+  let { entry, legacyKey, canonicalKey } = loadSessionEntry(key);
+
+  // If loadSessionEntry didn't find the entry (it only checks canonicalKey and
+  // raw key), scan target.storeKeys for alias-only entries so runtime cleanup
+  // (ACP, embedded pi) is not skipped.  (#29985 review comment 6)
+  if (!entry) {
+    const store = loadSessionStore(target.storePath);
+    for (const sk of target.storeKeys) {
+      if (store[sk]) {
+        entry = store[sk];
+        legacyKey = sk;
+        break;
+      }
+    }
+  }
+
   const hadExistingEntry = Boolean(entry);
   const commandReason = reason === "reset" ? "reset" : "new";
 

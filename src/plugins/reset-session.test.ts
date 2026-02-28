@@ -1,99 +1,44 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ResetSessionResult } from "../gateway/session-ops.js";
 import { createPluginRegistry, type PluginRecord } from "./registry.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
 // ---------------------------------------------------------------------------
-// Mocked modules – resetSession loads these via dynamic import()
+// Mock resetSessionByKey (the shared helper that registry.ts dynamically imports)
+// and the two other dynamic imports registry.ts uses for key resolution.
 // ---------------------------------------------------------------------------
+
+const mockResetSessionByKey =
+  vi.fn<
+    (params: { key: string; reason?: string; commandSource: string }) => Promise<ResetSessionResult>
+  >();
+
+const mockResolveSessionStoreKey = vi.fn(({ sessionKey }: { sessionKey: string }) => sessionKey);
 
 const mockLoadConfig = vi.fn().mockReturnValue({
   session: {},
   hooks: { internal: { enabled: false } },
 });
 
-const mockResolveGatewaySessionStoreTarget = vi.fn();
-const mockLoadSessionEntry = vi.fn();
-const mockArchiveSessionTranscripts = vi.fn().mockReturnValue([]);
-const mockCreateInternalHookEvent = vi.fn().mockReturnValue({ type: "command" });
-const mockTriggerInternalHook = vi.fn().mockResolvedValue(undefined);
-const mockClearBootstrapSnapshot = vi.fn();
-const mockAbortEmbeddedPiRun = vi.fn();
-const mockWaitForEmbeddedPiRunEnd = vi.fn().mockResolvedValue(true);
-const mockStopSubagentsForRequester = vi.fn();
-const mockClearSessionQueues = vi.fn();
-const mockIsSubagentSessionKey = vi.fn().mockReturnValue(false);
-const mockUnbindThreadBindingsBySessionKey = vi.fn();
-const mockGetGlobalHookRunner = vi.fn().mockReturnValue(null);
-const mockSnapshotSessionOrigin = vi.fn().mockReturnValue(undefined);
-const mockUpdateSessionStore = vi.fn();
+vi.mock("../gateway/session-ops.js", () => ({
+  resetSessionByKey: (...args: unknown[]) => mockResetSessionByKey(...(args as [never])),
+}));
 
-vi.mock("../config/config.js", () => ({
+vi.mock("../gateway/session-utils.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveSessionStoreKey: (...args: unknown[]) => mockResolveSessionStoreKey(...(args as [never])),
+}));
+
+vi.mock("../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal()),
   loadConfig: (...args: unknown[]) => mockLoadConfig(...args),
-}));
-
-vi.mock("../config/sessions.js", () => ({
-  snapshotSessionOrigin: (...args: unknown[]) => mockSnapshotSessionOrigin(...args),
-  updateSessionStore: (...args: unknown[]) => mockUpdateSessionStore(...args),
-}));
-
-vi.mock("../gateway/session-utils.js", async (importOriginal) => {
-  // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- required by tsgo
-  const orig = (await importOriginal()) as Record<string, unknown>;
-  return {
-    ...orig,
-    resolveGatewaySessionStoreTarget: (...args: unknown[]) =>
-      mockResolveGatewaySessionStoreTarget(...args),
-    loadSessionEntry: (...args: unknown[]) => mockLoadSessionEntry(...args),
-    archiveSessionTranscripts: (...args: unknown[]) => mockArchiveSessionTranscripts(...args),
-  };
-});
-
-vi.mock("../hooks/internal-hooks.js", async (importOriginal) => {
-  // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- required by tsgo
-  const orig = (await importOriginal()) as Record<string, unknown>;
-  return {
-    ...orig,
-    createInternalHookEvent: (...args: unknown[]) => mockCreateInternalHookEvent(...args),
-    triggerInternalHook: (...args: unknown[]) => mockTriggerInternalHook(...args),
-  };
-});
-
-vi.mock("../agents/bootstrap-cache.js", () => ({
-  clearBootstrapSnapshot: (...args: unknown[]) => mockClearBootstrapSnapshot(...args),
-}));
-
-vi.mock("../agents/pi-embedded.js", () => ({
-  abortEmbeddedPiRun: (...args: unknown[]) => mockAbortEmbeddedPiRun(...args),
-  waitForEmbeddedPiRunEnd: (...args: unknown[]) => mockWaitForEmbeddedPiRunEnd(...args),
-}));
-
-vi.mock("../auto-reply/reply/abort.js", () => ({
-  stopSubagentsForRequester: (...args: unknown[]) => mockStopSubagentsForRequester(...args),
-}));
-
-vi.mock("../auto-reply/reply/queue.js", () => ({
-  clearSessionQueues: (...args: unknown[]) => mockClearSessionQueues(...args),
-}));
-
-vi.mock("../routing/session-key.js", () => ({
-  isSubagentSessionKey: (...args: unknown[]) => mockIsSubagentSessionKey(...args),
-}));
-
-vi.mock("../discord/monitor/thread-bindings.js", () => ({
-  unbindThreadBindingsBySessionKey: (...args: unknown[]) =>
-    mockUnbindThreadBindingsBySessionKey(...args),
-}));
-
-vi.mock("./hook-runner-global.js", () => ({
-  getGlobalHookRunner: (...args: unknown[]) => mockGetGlobalHookRunner(...args),
 }));
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Generate a unique key per test to avoid cooldown interference. */
 let keyCounter = 0;
 function uniqueKey(prefix = "test") {
   return `${prefix}-${++keyCounter}-${randomUUID().slice(0, 8)}`;
@@ -132,51 +77,25 @@ const dummyRuntime = {
   version: "test",
 } as unknown as PluginRuntime;
 
-function makeSessionEntry(overrides?: Record<string, unknown>) {
+function mockSuccessResult(key: string): ResetSessionResult {
   return {
-    sessionId: randomUUID(),
-    updatedAt: Date.now(),
-    systemSent: false,
-    abortedLastRun: false,
-    inputTokens: 100,
-    outputTokens: 50,
-    totalTokens: 150,
-    thinkingLevel: "low",
-    model: "test-model",
-    modelProvider: "test-provider",
-    label: "test-label",
-    ...overrides,
+    ok: true,
+    key,
+    entry: {
+      sessionId: randomUUID(),
+      updatedAt: Date.now(),
+      systemSent: false,
+      abortedLastRun: false,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      totalTokensFresh: true,
+    },
   };
 }
 
-function setupDefaultMocks(key: string, entry?: ReturnType<typeof makeSessionEntry>) {
-  const sessionEntry = entry ?? makeSessionEntry();
-
-  mockResolveGatewaySessionStoreTarget.mockReturnValue({
-    agentId: "default",
-    storePath: "/tmp/test-sessions",
-    canonicalKey: key,
-    storeKeys: [key],
-  });
-
-  mockLoadSessionEntry.mockReturnValue({
-    cfg: {},
-    storePath: "/tmp/test-sessions",
-    store: { [key]: sessionEntry },
-    entry: sessionEntry,
-    canonicalKey: key,
-    legacyKey: undefined,
-  });
-
-  const newSessionId = randomUUID();
-  mockUpdateSessionStore.mockImplementation(
-    async (_storePath: string, mutator: (store: Record<string, unknown>) => unknown) => {
-      const store: Record<string, unknown> = { [key]: sessionEntry };
-      return mutator(store) ?? { sessionId: newSessionId, updatedAt: Date.now() };
-    },
-  );
-
-  return { sessionEntry, newSessionId };
+function setupSuccessMock(key: string) {
+  mockResetSessionByKey.mockResolvedValue(mockSuccessResult(key));
 }
 
 // ---------------------------------------------------------------------------
@@ -209,151 +128,78 @@ describe("api.resetSession", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toBe("key required");
     expect(result.key).toBe("");
+    expect(mockResetSessionByKey).not.toHaveBeenCalled();
   });
 
   it("returns error for whitespace-only key", async () => {
     const result = await api.resetSession("   ");
     expect(result.ok).toBe(false);
     expect(result.error).toBe("key required");
+    expect(mockResetSessionByKey).not.toHaveBeenCalled();
   });
 
   it("creates a new session ID on successful reset", async () => {
     const key = uniqueKey("new-session");
-    setupDefaultMocks(key);
+    setupSuccessMock(key);
     const result = await api.resetSession(key);
     expect(result.ok).toBe(true);
     expect(result.key).toBe(key);
     expect(result.sessionId).toBeDefined();
   });
 
-  it("fires internal hooks with correct command source", async () => {
-    const key = uniqueKey("hooks");
-    setupDefaultMocks(key);
+  it("passes correct commandSource to resetSessionByKey", async () => {
+    const key = uniqueKey("source");
+    setupSuccessMock(key);
     await api.resetSession(key);
 
-    expect(mockCreateInternalHookEvent).toHaveBeenCalledWith(
-      "command",
-      "new",
-      key,
+    expect(mockResetSessionByKey).toHaveBeenCalledWith(
       expect.objectContaining({
         commandSource: "plugin:test-plugin",
       }),
     );
-    expect(mockTriggerInternalHook).toHaveBeenCalledOnce();
   });
 
-  it('uses "reset" reason when specified', async () => {
+  it('passes reason "reset" to resetSessionByKey', async () => {
     const key = uniqueKey("reset-reason");
-    setupDefaultMocks(key);
+    setupSuccessMock(key);
     await api.resetSession(key, "reset");
 
-    expect(mockCreateInternalHookEvent).toHaveBeenCalledWith(
-      "command",
-      "reset",
-      key,
+    expect(mockResetSessionByKey).toHaveBeenCalledWith(
       expect.objectContaining({
-        commandSource: "plugin:test-plugin",
+        reason: "reset",
       }),
     );
   });
 
-  it('defaults to "new" reason', async () => {
+  it('defaults reason to "new" (undefined) when not specified', async () => {
     const key = uniqueKey("default-reason");
-    setupDefaultMocks(key);
+    setupSuccessMock(key);
     await api.resetSession(key);
 
-    expect(mockCreateInternalHookEvent).toHaveBeenCalledWith(
-      "command",
-      "new",
-      expect.any(String),
-      expect.any(Object),
+    expect(mockResetSessionByKey).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key,
+        reason: undefined,
+      }),
     );
   });
 
-  it("performs runtime cleanup for existing sessions", async () => {
-    const key = uniqueKey("cleanup");
-    const entry = makeSessionEntry();
-    setupDefaultMocks(key, entry);
-
-    await api.resetSession(key);
-
-    expect(mockClearSessionQueues).toHaveBeenCalledOnce();
-    expect(mockClearBootstrapSnapshot).toHaveBeenCalledWith(key);
-    expect(mockStopSubagentsForRequester).toHaveBeenCalledWith(
-      expect.objectContaining({ requesterSessionKey: key }),
-    );
-    expect(mockAbortEmbeddedPiRun).toHaveBeenCalledWith(entry.sessionId);
-    expect(mockWaitForEmbeddedPiRunEnd).toHaveBeenCalledWith(entry.sessionId, 15_000);
-  });
-
-  it("returns error when session is still active", async () => {
-    const key = uniqueKey("active");
-    setupDefaultMocks(key);
-    mockWaitForEmbeddedPiRunEnd.mockResolvedValueOnce(false);
+  it("returns error when resetSessionByKey returns not ok", async () => {
+    const key = uniqueKey("not-ok");
+    mockResetSessionByKey.mockResolvedValue({
+      ok: false,
+      key,
+      error: "Session is still active; try again in a moment.",
+    });
 
     const result = await api.resetSession(key);
     expect(result.ok).toBe(false);
     expect(result.error).toContain("still active");
   });
 
-  it("archives old transcripts after reset", async () => {
-    const key = uniqueKey("archive");
-    const entry = makeSessionEntry();
-    setupDefaultMocks(key, entry);
-
-    await api.resetSession(key);
-
-    expect(mockArchiveSessionTranscripts).toHaveBeenCalledWith(
-      expect.objectContaining({
-        storePath: "/tmp/test-sessions",
-        reason: "reset",
-      }),
-    );
-  });
-
-  it("emits lifecycle event for existing entries", async () => {
-    const key = uniqueKey("lifecycle");
-    setupDefaultMocks(key);
-
-    await api.resetSession(key);
-
-    expect(mockUnbindThreadBindingsBySessionKey).toHaveBeenCalledWith(
-      expect.objectContaining({
-        targetSessionKey: key,
-        reason: "session-reset",
-        sendFarewell: true,
-      }),
-    );
-  });
-
-  it("does not emit lifecycle event for non-existing entries", async () => {
-    const key = uniqueKey("nonexist");
-    mockResolveGatewaySessionStoreTarget.mockReturnValue({
-      agentId: "default",
-      storePath: "/tmp/test-sessions",
-      canonicalKey: key,
-      storeKeys: [key],
-    });
-    mockLoadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: "/tmp/test-sessions",
-      store: {},
-      entry: undefined,
-      canonicalKey: key,
-      legacyKey: undefined,
-    });
-    mockUpdateSessionStore.mockImplementation(async (_path: string, mutator: Function) => {
-      return mutator({}) ?? { sessionId: randomUUID() };
-    });
-
-    await api.resetSession(key);
-
-    expect(mockUnbindThreadBindingsBySessionKey).not.toHaveBeenCalled();
-  });
-
   it("cooldown blocks rapid resets on the same key", async () => {
     const key = uniqueKey("cooldown");
-    setupDefaultMocks(key);
+    setupSuccessMock(key);
 
     const result1 = await api.resetSession(key);
     expect(result1.ok).toBe(true);
@@ -361,106 +207,107 @@ describe("api.resetSession", () => {
     const result2 = await api.resetSession(key);
     expect(result2.ok).toBe(false);
     expect(result2.error).toContain("reset cooldown");
+    // resetSessionByKey should only have been called once (first call)
+    expect(mockResetSessionByKey).toHaveBeenCalledTimes(1);
   });
 
   it("cooldown allows resets on different keys", async () => {
     const keyA = uniqueKey("cd-a");
     const keyB = uniqueKey("cd-b");
-    setupDefaultMocks(keyA);
 
+    mockResetSessionByKey.mockResolvedValueOnce(mockSuccessResult(keyA));
     const result1 = await api.resetSession(keyA);
     expect(result1.ok).toBe(true);
 
-    setupDefaultMocks(keyB);
+    mockResetSessionByKey.mockResolvedValueOnce(mockSuccessResult(keyB));
     const result2 = await api.resetSession(keyB);
     expect(result2.ok).toBe(true);
+
+    expect(mockResetSessionByKey).toHaveBeenCalledTimes(2);
   });
 
   it("returns error on unexpected exceptions", async () => {
     const key = uniqueKey("error");
-    mockLoadConfig.mockImplementationOnce(() => {
-      throw new Error("config not found");
-    });
+    mockResetSessionByKey.mockRejectedValueOnce(new Error("unexpected failure"));
 
     const result = await api.resetSession(key);
     expect(result.ok).toBe(false);
-    expect(result.error).toContain("config not found");
+    expect(result.error).toContain("unexpected failure");
   });
 
   it("trims key before processing", async () => {
     const key = uniqueKey("trim");
-    setupDefaultMocks(key);
+    setupSuccessMock(key);
     await api.resetSession(`  ${key}  `);
 
-    expect(mockResolveGatewaySessionStoreTarget).toHaveBeenCalledWith(
-      expect.objectContaining({ key }),
-    );
-  });
-
-  it("checks subagent session key for lifecycle event kind", async () => {
-    const key = uniqueKey("subagent");
-    setupDefaultMocks(key);
-    mockIsSubagentSessionKey.mockReturnValueOnce(true);
-
-    await api.resetSession(key);
-
-    expect(mockIsSubagentSessionKey).toHaveBeenCalledWith(key);
-    expect(mockUnbindThreadBindingsBySessionKey).toHaveBeenCalledWith(
+    expect(mockResetSessionByKey).toHaveBeenCalledWith(
       expect.objectContaining({
-        targetKind: "subagent",
+        key,
       }),
     );
   });
 
-  it("runs subagent_ended hook when hook runner has handlers", async () => {
-    const key = uniqueKey("hook-runner");
-    setupDefaultMocks(key);
-    const mockRunSubagentEnded = vi.fn().mockResolvedValue(undefined);
-    mockGetGlobalHookRunner.mockReturnValue({
-      hasHooks: (name: string) => name === "subagent_ended",
-      runSubagentEnded: mockRunSubagentEnded,
+  it("returns sessionId from successful result", async () => {
+    const key = uniqueKey("session-id");
+    const expectedId = randomUUID();
+    mockResetSessionByKey.mockResolvedValue({
+      ok: true,
+      key,
+      entry: {
+        sessionId: expectedId,
+        updatedAt: Date.now(),
+        systemSent: false,
+        abortedLastRun: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        totalTokensFresh: true,
+      },
     });
 
-    await api.resetSession(key);
-
-    expect(mockRunSubagentEnded).toHaveBeenCalledWith(
-      expect.objectContaining({
-        targetSessionKey: key,
-        reason: "session-reset",
-        outcome: "reset",
-      }),
-      expect.objectContaining({
-        childSessionKey: key,
-      }),
-    );
+    const result = await api.resetSession(key);
+    expect(result.ok).toBe(true);
+    expect(result.sessionId).toBe(expectedId);
   });
 
-  it("preserves session settings in the new entry", async () => {
-    const key = uniqueKey("preserve");
-    const entry = makeSessionEntry({
-      thinkingLevel: "high",
-      model: "gpt-4",
-      modelProvider: "openai",
-      label: "my-session",
-    });
-    setupDefaultMocks(key, entry);
-
+  it("uses loadConfig for cooldown key resolution", async () => {
+    const key = uniqueKey("config");
+    setupSuccessMock(key);
     await api.resetSession(key);
 
-    expect(mockUpdateSessionStore).toHaveBeenCalledOnce();
-    const mutator = mockUpdateSessionStore.mock.calls[0][1];
-    const store: Record<string, unknown> = { [key]: entry };
-    const nextEntry = mutator(store);
+    expect(mockLoadConfig).toHaveBeenCalled();
+  });
 
-    expect(nextEntry.thinkingLevel).toBe("high");
-    expect(nextEntry.model).toBe("gpt-4");
-    expect(nextEntry.modelProvider).toBe("openai");
-    expect(nextEntry.label).toBe("my-session");
-    expect(nextEntry.inputTokens).toBe(0);
-    expect(nextEntry.outputTokens).toBe(0);
-    expect(nextEntry.totalTokens).toBe(0);
-    expect(nextEntry.totalTokensFresh).toBe(true);
-    expect(nextEntry.sessionId).toBeDefined();
-    expect(nextEntry.sessionId).not.toBe(entry.sessionId);
+  it("uses canonical key for cooldown tracking", async () => {
+    const rawKey = uniqueKey("raw");
+    const canonicalKey = `canonical:${rawKey}`;
+    mockResolveSessionStoreKey.mockReturnValue(canonicalKey);
+    setupSuccessMock(rawKey);
+
+    const result1 = await api.resetSession(rawKey);
+    expect(result1.ok).toBe(true);
+
+    // Second call with same raw key should hit cooldown via canonical key
+    const result2 = await api.resetSession(rawKey);
+    expect(result2.ok).toBe(false);
+    expect(result2.error).toContain("reset cooldown");
+    expect(result2.key).toBe(canonicalKey);
+  });
+
+  it("wraps non-Error exceptions as strings", async () => {
+    const key = uniqueKey("non-error");
+    mockResetSessionByKey.mockRejectedValueOnce("string error");
+
+    const result = await api.resetSession(key);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("string error");
+  });
+
+  it("calls resetSessionByKey with the trimmed key", async () => {
+    const key = uniqueKey("trimmed-call");
+    setupSuccessMock(key);
+    await api.resetSession(`\t${key}\n`);
+
+    expect(mockResetSessionByKey).toHaveBeenCalledWith(expect.objectContaining({ key }));
   });
 });
