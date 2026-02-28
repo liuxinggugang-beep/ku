@@ -1,7 +1,10 @@
+import path from "node:path";
 import { codingTools, createReadTool, readTool } from "@mariozechner/pi-coding-agent";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ToolLoopDetectionConfig } from "../config/types.tools.js";
+import { resolvePathViaExistingAncestor } from "../infra/boundary-path.js";
 import { resolveMergedSafeBinProfileFixtures } from "../infra/exec-safe-bin-runtime-policy.js";
+import { acquireWorkspaceLock } from "../infra/workspace-lock-manager.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tools.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -34,6 +37,7 @@ import {
   createSandboxedEditTool,
   createSandboxedReadTool,
   createSandboxedWriteTool,
+  enqueueMutationLockQueue,
   normalizeToolParams,
   patchToolSchemaForClaudeCompatibility,
   wrapToolWorkspaceRootGuard,
@@ -43,6 +47,7 @@ import {
 import { cleanToolSchemaForGemini, normalizeToolParameters } from "./pi-tools.schema.js";
 import type { AnyAgentTool } from "./pi-tools.types.js";
 import type { SandboxContext } from "./sandbox.js";
+import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import { createToolFsPolicy, resolveToolFsConfig } from "./tool-fs-policy.js";
 import {
@@ -69,6 +74,42 @@ const TOOL_DENY_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>>
 function normalizeMessageProvider(messageProvider?: string): string | undefined {
   const normalized = messageProvider?.trim().toLowerCase();
   return normalized && normalized.length > 0 ? normalized : undefined;
+}
+
+function extractApplyPatchTargets(params: unknown): string[] {
+  if (!params || typeof params !== "object") {
+    return [];
+  }
+  const payload = params as { input?: unknown; patch?: unknown };
+  const patch =
+    typeof payload.input === "string" && payload.input.trim()
+      ? payload.input
+      : typeof payload.patch === "string" && payload.patch.trim()
+        ? payload.patch
+        : "";
+  if (!patch) {
+    return [];
+  }
+
+  const targets = new Set<string>();
+  for (const rawLine of patch.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    let match =
+      line.match(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+)$/) ??
+      line.match(/^diff --git a\/(.+?)\s+b\/.+$/) ??
+      line.match(/^---\s+a\/(.+)$/) ??
+      line.match(/^\+\+\+\s+b\/(.+)$/);
+    if (!match) {
+      continue;
+    }
+    const candidate = match[1]?.trim();
+    if (!candidate || candidate === "/dev/null") {
+      continue;
+    }
+    targets.add(candidate);
+  }
+
+  return [...targets];
 }
 
 function applyMessageProviderToolPolicy(
@@ -327,6 +368,18 @@ export function createOpenClawCodingTools(options?: {
     throw new Error("Sandbox filesystem bridge is unavailable.");
   }
   const imageSanitization = resolveImageSanitizationLimits(options?.config);
+  const mutationLockingEnabled =
+    options?.config?.agents?.defaults?.sharedWorkspaceLocking?.enabled === true;
+  const sandboxMutationLockHostPathResolver = sandbox
+    ? (filePath: string) =>
+        resolveSandboxFsPathWithMounts({
+          filePath,
+          cwd: sandbox.workspaceDir,
+          defaultWorkspaceRoot: sandbox.workspaceDir,
+          defaultContainerRoot: sandbox.containerWorkdir,
+          mounts: buildSandboxFsMounts(sandbox),
+        }).hostPath
+    : undefined;
 
   const base = (codingTools as unknown as AnyAgentTool[]).flatMap((tool) => {
     if (tool.name === readTool.name) {
@@ -359,14 +412,20 @@ export function createOpenClawCodingTools(options?: {
       if (sandboxRoot) {
         return [];
       }
-      const wrapped = createHostWorkspaceWriteTool(workspaceRoot, { workspaceOnly });
+      const wrapped = createHostWorkspaceWriteTool(workspaceRoot, {
+        workspaceOnly,
+        mutationLockingEnabled,
+      });
       return [workspaceOnly ? wrapToolWorkspaceRootGuard(wrapped, workspaceRoot) : wrapped];
     }
     if (tool.name === "edit") {
       if (sandboxRoot) {
         return [];
       }
-      const wrapped = createHostWorkspaceEditTool(workspaceRoot, { workspaceOnly });
+      const wrapped = createHostWorkspaceEditTool(workspaceRoot, {
+        workspaceOnly,
+        mutationLockingEnabled,
+      });
       return [workspaceOnly ? wrapToolWorkspaceRootGuard(wrapped, workspaceRoot) : wrapped];
     }
     return [tool];
@@ -411,7 +470,7 @@ export function createOpenClawCodingTools(options?: {
     cleanupMs: cleanupMsOverride ?? execConfig.cleanupMs,
     scopeKey,
   });
-  const applyPatchTool =
+  const applyPatchBaseTool =
     !applyPatchEnabled || (sandboxRoot && !allowWorkspaceWrites)
       ? null
       : createApplyPatchTool({
@@ -422,6 +481,57 @@ export function createOpenClawCodingTools(options?: {
               : undefined,
           workspaceOnly: applyPatchWorkspaceOnly,
         });
+  const applyPatchTool =
+    applyPatchBaseTool && mutationLockingEnabled
+      ? {
+          ...applyPatchBaseTool,
+          execute: async (
+            ...args: Parameters<NonNullable<typeof applyPatchBaseTool>["execute"]>
+          ) => {
+            const [toolCallId, params, signal, onUpdate] = args;
+            const targetCandidates = extractApplyPatchTargets(params)
+              .map((target) => path.resolve(workspaceRoot, target))
+              .toSorted((a, b) => a.localeCompare(b));
+            const canonicalTargets = await Promise.all(
+              targetCandidates.map((target) => resolvePathViaExistingAncestor(target)),
+            );
+            const dedupedTargets = [...new Set(canonicalTargets)].toSorted((a, b) =>
+              a.localeCompare(b),
+            );
+            const lockTargets = dedupedTargets.length > 0 ? dedupedTargets : [workspaceRoot];
+
+            const runWithQueues = async (idx: number): Promise<unknown> => {
+              if (idx >= lockTargets.length) {
+                const locks = [] as Awaited<ReturnType<typeof acquireWorkspaceLock>>[];
+                let refreshTimer: ReturnType<typeof setInterval> | undefined;
+                try {
+                  for (const lockTarget of lockTargets) {
+                    locks.push(await acquireWorkspaceLock(lockTarget, { kind: "file" }));
+                  }
+                  refreshTimer = setInterval(() => {
+                    for (const lock of locks) {
+                      void lock.refresh().catch(() => undefined);
+                    }
+                  }, 10_000);
+                  refreshTimer.unref?.();
+                  return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
+                } finally {
+                  if (refreshTimer) {
+                    clearInterval(refreshTimer);
+                  }
+                  for (let i = locks.length - 1; i >= 0; i -= 1) {
+                    await locks[i]?.release();
+                  }
+                }
+              }
+              const queueKey = lockTargets[idx];
+              return await enqueueMutationLockQueue(queueKey, async () => runWithQueues(idx + 1));
+            };
+
+            return await runWithQueues(0);
+          },
+        }
+      : applyPatchBaseTool;
   const tools: AnyAgentTool[] = [
     ...base,
     ...(sandboxRoot
@@ -429,22 +539,46 @@ export function createOpenClawCodingTools(options?: {
         ? [
             workspaceOnly
               ? wrapToolWorkspaceRootGuardWithOptions(
-                  createSandboxedEditTool({ root: sandboxRoot, bridge: sandboxFsBridge! }),
+                  createSandboxedEditTool({
+                    root: sandboxRoot,
+                    bridge: sandboxFsBridge!,
+                    mutationLockingEnabled,
+                    containerWorkdir: sandbox.containerWorkdir,
+                    resolveHostPath: sandboxMutationLockHostPathResolver,
+                  }),
                   sandboxRoot,
                   {
                     containerWorkdir: sandbox.containerWorkdir,
                   },
                 )
-              : createSandboxedEditTool({ root: sandboxRoot, bridge: sandboxFsBridge! }),
+              : createSandboxedEditTool({
+                  root: sandboxRoot,
+                  bridge: sandboxFsBridge!,
+                  mutationLockingEnabled,
+                  containerWorkdir: sandbox.containerWorkdir,
+                  resolveHostPath: sandboxMutationLockHostPathResolver,
+                }),
             workspaceOnly
               ? wrapToolWorkspaceRootGuardWithOptions(
-                  createSandboxedWriteTool({ root: sandboxRoot, bridge: sandboxFsBridge! }),
+                  createSandboxedWriteTool({
+                    root: sandboxRoot,
+                    bridge: sandboxFsBridge!,
+                    mutationLockingEnabled,
+                    containerWorkdir: sandbox.containerWorkdir,
+                    resolveHostPath: sandboxMutationLockHostPathResolver,
+                  }),
                   sandboxRoot,
                   {
                     containerWorkdir: sandbox.containerWorkdir,
                   },
                 )
-              : createSandboxedWriteTool({ root: sandboxRoot, bridge: sandboxFsBridge! }),
+              : createSandboxedWriteTool({
+                  root: sandboxRoot,
+                  bridge: sandboxFsBridge!,
+                  mutationLockingEnabled,
+                  containerWorkdir: sandbox.containerWorkdir,
+                  resolveHostPath: sandboxMutationLockHostPathResolver,
+                }),
           ]
         : []
       : []),

@@ -1109,12 +1109,13 @@ describe("Cron issue regressions", () => {
   it("respects abort signals while retrying main-session wake-now heartbeat runs", async () => {
     vi.useRealTimers();
     const abortController = new AbortController();
-    const runHeartbeatOnce = vi.fn(
-      async (): Promise<HeartbeatRunResult> => ({
+    const runHeartbeatOnce = vi.fn(async (): Promise<HeartbeatRunResult> => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return {
         status: "skipped",
         reason: "requests-in-flight",
-      }),
-    );
+      };
+    });
     const enqueueSystemEvent = vi.fn();
     const requestHeartbeatNow = vi.fn();
     const mainJob: CronJob = {

@@ -3,7 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import { createEditTool, createReadTool, createWriteTool } from "@mariozechner/pi-coding-agent";
+import { resolvePathViaExistingAncestor } from "../infra/boundary-path.js";
 import { SafeOpenError, openFileWithinRoot, writeFileWithinRoot } from "../infra/fs-safe.js";
+import { withWorkspaceLock } from "../infra/workspace-lock-manager.js";
 import { detectMime } from "../media/mime.js";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
@@ -334,6 +336,30 @@ type RequiredParamGroup = {
   label?: string;
 };
 
+const workspaceMutationLocks = new Map<string, Promise<void>>();
+
+export async function enqueueMutationLockQueue<T>(
+  lockKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = workspaceMutationLocks.get(lockKey) ?? Promise.resolve();
+  let release: (() => void) | undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  workspaceMutationLocks.set(lockKey, current);
+
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release?.();
+    if (workspaceMutationLocks.get(lockKey) === current) {
+      workspaceMutationLocks.delete(lockKey);
+    }
+  }
+}
+
 const RETRY_GUIDANCE_SUFFIX = " Supply correct parameters before retrying.";
 
 function parameterValidationError(message: string): Error {
@@ -552,6 +578,61 @@ export function wrapToolParamNormalization(
   };
 }
 
+async function canonicalizeMutationLockTarget(params: {
+  filePath: string;
+  root: string;
+  containerWorkdir?: string;
+  resolveHostPath?: (filePath: string) => string;
+}): Promise<string> {
+  const mapped = mapContainerPathToWorkspaceRoot({
+    filePath: params.filePath,
+    root: params.root,
+    containerWorkdir: params.containerWorkdir,
+  });
+  const resolvedFromSandbox = params.resolveHostPath?.(params.filePath);
+  const resolved = resolvedFromSandbox
+    ? path.resolve(resolvedFromSandbox)
+    : path.resolve(params.root, mapped);
+  return await resolvePathViaExistingAncestor(resolved);
+}
+
+export function wrapToolMutationLock(
+  tool: AnyAgentTool,
+  root: string,
+  options?: { containerWorkdir?: string; resolveHostPath?: (filePath: string) => string },
+): AnyAgentTool {
+  return {
+    ...tool,
+    execute: async (toolCallId, params, signal, onUpdate) => {
+      const normalized = normalizeToolParams(params);
+      const record =
+        normalized ??
+        (params && typeof params === "object" ? (params as Record<string, unknown>) : undefined);
+      const filePathRaw =
+        typeof record?.path === "string"
+          ? record.path
+          : typeof record?.file_path === "string"
+            ? record.file_path
+            : undefined;
+      if (typeof filePathRaw !== "string" || !filePathRaw.trim()) {
+        return tool.execute(toolCallId, params, signal, onUpdate);
+      }
+
+      const lockKey = await canonicalizeMutationLockTarget({
+        filePath: filePathRaw,
+        root,
+        containerWorkdir: options?.containerWorkdir,
+        resolveHostPath: options?.resolveHostPath,
+      });
+      return await enqueueMutationLockQueue(lockKey, async () => {
+        return await withWorkspaceLock(lockKey, { kind: "file" }, async () => {
+          return await tool.execute(toolCallId, params, signal, onUpdate);
+        });
+      });
+    },
+  };
+}
+
 export function wrapToolWorkspaceRootGuard(tool: AnyAgentTool, root: string): AnyAgentTool {
   return wrapToolWorkspaceRootGuardWithOptions(tool, root);
 }
@@ -641,6 +722,9 @@ type SandboxToolParams = {
   bridge: SandboxFsBridge;
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
+  mutationLockingEnabled?: boolean;
+  containerWorkdir?: string;
+  resolveHostPath?: (filePath: string) => string;
 };
 
 export function createSandboxedReadTool(params: SandboxToolParams) {
@@ -657,28 +741,48 @@ export function createSandboxedWriteTool(params: SandboxToolParams) {
   const base = createWriteTool(params.root, {
     operations: createSandboxWriteOperations(params),
   }) as unknown as AnyAgentTool;
-  return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
+  const normalized = wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
+  return params.mutationLockingEnabled
+    ? wrapToolMutationLock(normalized, params.root, {
+        containerWorkdir: params.containerWorkdir,
+        resolveHostPath: params.resolveHostPath,
+      })
+    : normalized;
 }
 
 export function createSandboxedEditTool(params: SandboxToolParams) {
   const base = createEditTool(params.root, {
     operations: createSandboxEditOperations(params),
   }) as unknown as AnyAgentTool;
-  return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.edit);
+  const normalized = wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.edit);
+  return params.mutationLockingEnabled
+    ? wrapToolMutationLock(normalized, params.root, {
+        containerWorkdir: params.containerWorkdir,
+        resolveHostPath: params.resolveHostPath,
+      })
+    : normalized;
 }
 
-export function createHostWorkspaceWriteTool(root: string, options?: { workspaceOnly?: boolean }) {
+export function createHostWorkspaceWriteTool(
+  root: string,
+  options?: { workspaceOnly?: boolean; mutationLockingEnabled?: boolean },
+) {
   const base = createWriteTool(root, {
     operations: createHostWriteOperations(root, options),
   }) as unknown as AnyAgentTool;
-  return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
+  const normalized = wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
+  return options?.mutationLockingEnabled ? wrapToolMutationLock(normalized, root) : normalized;
 }
 
-export function createHostWorkspaceEditTool(root: string, options?: { workspaceOnly?: boolean }) {
+export function createHostWorkspaceEditTool(
+  root: string,
+  options?: { workspaceOnly?: boolean; mutationLockingEnabled?: boolean },
+) {
   const base = createEditTool(root, {
     operations: createHostEditOperations(root, options),
   }) as unknown as AnyAgentTool;
-  return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.edit);
+  const normalized = wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.edit);
+  return options?.mutationLockingEnabled ? wrapToolMutationLock(normalized, root) : normalized;
 }
 
 export function createOpenClawReadTool(
