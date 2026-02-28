@@ -289,16 +289,31 @@ describe("buildEmbeddedRunPayloads", () => {
     expect(payloads).toHaveLength(0);
   });
 
-  it.each([
-    {
-      name: "still shows mutating tool errors when messages.suppressToolErrors is enabled",
-      payload: {
-        lastToolError: { toolName: "write", error: "connection timeout" },
-        config: { messages: { suppressToolErrors: true } },
-      },
+  it("keeps mutating tool errors visible when messages.suppressToolErrors is enabled", () => {
+    const payloads = buildPayloads({
+      lastToolError: { toolName: "write", error: "connection timeout" },
+      config: { messages: { suppressToolErrors: true } },
+    });
+
+    expectSingleToolErrorPayload(payloads, {
       title: "Write",
       absentDetail: "connection timeout",
-    },
+    });
+  });
+
+  it("keeps mutating tool errors with mutatingAction flag visible when messages.suppressToolErrors is enabled", () => {
+    const payloads = buildPayloads({
+      lastToolError: { toolName: "custom_tool", error: "write failed", mutatingAction: true },
+      config: { messages: { suppressToolErrors: true } },
+    });
+
+    expectSingleToolErrorPayload(payloads, {
+      title: "Custom Tool",
+      absentDetail: "write failed",
+    });
+  });
+
+  it.each([
     {
       name: "shows recoverable tool errors for mutating tools",
       payload: {
