@@ -971,6 +971,7 @@ private const val defaultTalkProvider = "elevenlabs"
     } else {
       request
     }
+    streamAndPlayMp3(voiceId = voiceId, apiKey = apiKey, request = mp3Request, playbackToken = playbackToken)
   }
 
   private suspend fun streamAndPlayMp3(
