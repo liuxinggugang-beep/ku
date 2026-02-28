@@ -69,18 +69,30 @@ describe("model-selection", () => {
       });
     });
 
-    it("normalizes openai gpt-5.3 codex refs to openai-codex provider", () => {
-      expect(parseModelRef("openai/gpt-5.3-codex", "anthropic")).toEqual({
-        provider: "openai-codex",
-        model: "gpt-5.3-codex",
-      });
+    it("auto-remaps gpt-5.3-codex to openai-codex when provider is inferred", () => {
       expect(parseModelRef("gpt-5.3-codex", "openai")).toEqual({
         provider: "openai-codex",
         model: "gpt-5.3-codex",
       });
+    });
+
+    it("keeps explicit openai provider for codex models (#22819)", () => {
+      // When a user explicitly writes "openai/gpt-5.3-codex", they may be using a
+      // third-party OpenAI-compatible endpoint; respect the explicit provider choice.
+      expect(parseModelRef("openai/gpt-5.3-codex", "anthropic")).toEqual({
+        provider: "openai",
+        model: "gpt-5.3-codex",
+      });
       expect(parseModelRef("openai/gpt-5.3-codex-codex", "anthropic")).toEqual({
-        provider: "openai-codex",
+        provider: "openai",
         model: "gpt-5.3-codex-codex",
+      });
+      // No-slash with providerExplicit: stored session overrides supply provider
+      // and model separately (e.g. provider="openai", model="gpt-5.3-codex").
+      // This must also skip the auto-remap to openai-codex.
+      expect(parseModelRef("gpt-5.3-codex", "openai", { providerExplicit: true })).toEqual({
+        provider: "openai",
+        model: "gpt-5.3-codex",
       });
     });
 

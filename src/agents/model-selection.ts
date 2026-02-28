@@ -146,30 +146,47 @@ function shouldUseOpenAICodexProvider(provider: string, model: string): boolean 
   );
 }
 
-export function normalizeModelRef(provider: string, model: string): ModelRef {
+export function normalizeModelRef(
+  provider: string,
+  model: string,
+  options?: { providerExplicit?: boolean },
+): ModelRef {
   const normalizedProvider = normalizeProviderId(provider);
   const normalizedModel = normalizeProviderModelId(normalizedProvider, model.trim());
-  if (shouldUseOpenAICodexProvider(normalizedProvider, normalizedModel)) {
+  // Only auto-remap to openai-codex when the provider was inferred (not explicitly
+  // specified by the user). Users who write "openai/gpt-5.3-codex" with a custom
+  // baseUrl expect the request to go through their configured openai provider (#22819).
+  if (
+    !options?.providerExplicit &&
+    shouldUseOpenAICodexProvider(normalizedProvider, normalizedModel)
+  ) {
     return { provider: "openai-codex", model: normalizedModel };
   }
   return { provider: normalizedProvider, model: normalizedModel };
 }
 
-export function parseModelRef(raw: string, defaultProvider: string): ModelRef | null {
+export function parseModelRef(
+  raw: string,
+  defaultProvider: string,
+  options?: { providerExplicit?: boolean },
+): ModelRef | null {
   const trimmed = raw.trim();
   if (!trimmed) {
     return null;
   }
   const slash = trimmed.indexOf("/");
   if (slash === -1) {
-    return normalizeModelRef(defaultProvider, trimmed);
+    // When the caller explicitly supplies a provider (e.g. stored session overrides),
+    // forward providerExplicit so normalizeModelRef skips auto-remapping (#22819).
+    return normalizeModelRef(defaultProvider, trimmed, options);
   }
   const providerRaw = trimmed.slice(0, slash).trim();
   const model = trimmed.slice(slash + 1).trim();
   if (!providerRaw || !model) {
     return null;
   }
-  return normalizeModelRef(providerRaw, model);
+  // Slash in the model string is always an explicit provider choice.
+  return normalizeModelRef(providerRaw, model, { providerExplicit: true });
 }
 
 export function inferUniqueProviderFromConfiguredModels(params: {
