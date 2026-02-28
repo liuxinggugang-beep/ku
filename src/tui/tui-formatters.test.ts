@@ -289,10 +289,18 @@ describe("resultHasMedia", () => {
     ).toBe(true);
   });
 
-  it("returns false for non-text entries", () => {
+  it("returns true for inline base64 image entries", () => {
     expect(
       resultHasMedia({
         content: [{ type: "image", data: "abc" }],
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false for non-text non-image entries", () => {
+    expect(
+      resultHasMedia({
+        content: [{ type: "audio", data: "abc" }],
       }),
     ).toBe(false);
   });

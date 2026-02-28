@@ -390,10 +390,15 @@ export function resultHasMedia(result: unknown): boolean {
     if (!entry || typeof entry !== "object") {
       return false;
     }
-    const e = entry as { type?: string; text?: string };
-    if (e.type !== "text" || typeof e.text !== "string") {
-      return false;
+    const e = entry as { type?: string; text?: string; data?: string };
+    // MEDIA: file path text blocks
+    if (e.type === "text" && typeof e.text === "string") {
+      return MEDIA_IMAGE_LINE_RE.test(e.text);
     }
-    return MEDIA_IMAGE_LINE_RE.test(e.text);
+    // Inline base64 image content blocks (e.g. web-fetched images)
+    if (e.type === "image" && typeof e.data === "string") {
+      return true;
+    }
+    return false;
   });
 }

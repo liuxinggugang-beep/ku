@@ -92,6 +92,17 @@ export function sanitizeToolResult(result: unknown): unknown {
   if (!content) {
     return record;
   }
+  // When the result contains MEDIA: image paths, preserve base64 image data
+  // so the TUI can render images inline (especially for sandbox/Docker where
+  // MEDIA file paths may not be host-accessible).
+  const hasMediaPaths = content.some(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      (item as Record<string, unknown>).type === "text" &&
+      typeof (item as Record<string, unknown>).text === "string" &&
+      /^MEDIA:/m.test((item as Record<string, unknown>).text as string),
+  );
   const sanitized = content.map((item) => {
     if (!item || typeof item !== "object") {
       return item;
@@ -102,6 +113,9 @@ export function sanitizeToolResult(result: unknown): unknown {
       return { ...entry, text: truncateToolText(entry.text) };
     }
     if (type === "image") {
+      if (hasMediaPaths) {
+        return entry;
+      }
       const data = typeof entry.data === "string" ? entry.data : undefined;
       const bytes = data ? data.length : undefined;
       const cleaned = { ...entry };

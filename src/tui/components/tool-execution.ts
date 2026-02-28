@@ -17,6 +17,7 @@ import { sanitizeRenderableText } from "../tui-formatters.js";
 type ToolResultContent = {
   type?: string;
   text?: string;
+  data?: string;
   mimeType?: string;
   bytes?: number;
   omitted?: boolean;
@@ -112,10 +113,14 @@ function extractText(result?: ToolResult): string {
     return "";
   }
   // Only suppress image placeholders when images will actually render:
-  // terminal must support inline images AND at least one MEDIA path must be
-  // a valid, accessible image file. This avoids blank output when files are
-  // missing (e.g. stale history paths) or the terminal lacks image support.
-  const willRenderImages = canRenderInlineImages() && getMediaPaths(result).some(validateMediaPath);
+  // terminal must support inline images AND at least one renderable image source
+  // exists (either a valid MEDIA file path or an inline base64 image block).
+  const hasBase64Images = result.content?.some(
+    (e) => e.type === "image" && typeof e.data === "string" && e.data.length > 0,
+  );
+  const willRenderImages =
+    canRenderInlineImages() &&
+    (getMediaPaths(result).some(validateMediaPath) || Boolean(hasBase64Images));
   const lines: string[] = [];
   for (const entry of result.content) {
     if (entry.type === "text" && entry.text) {
@@ -224,12 +229,14 @@ export class ToolExecutionComponent extends Container {
       this.output.setText(text);
     }
 
-    // Render inline images from MEDIA: file paths when terminal supports it
+    // Render inline images when terminal supports it
     for (const img of this.imageChildren) {
       this.removeChild(img);
     }
     this.imageChildren = [];
     if (!this.isPartial && canRenderInlineImages()) {
+      const renderedFromFile = new Set<string>();
+      // 1. Render from MEDIA: file paths (local/sandboxed images)
       for (const filePath of getMediaPaths(this.result)) {
         if (!validateMediaPath(filePath)) {
           continue;
@@ -249,8 +256,32 @@ export class ToolExecutionComponent extends Container {
           );
           this.addChild(img);
           this.imageChildren.push(img);
+          renderedFromFile.add(filePath);
         } catch {
           // File not accessible on this host; text placeholder remains
+        }
+      }
+      // 2. Render inline base64 image blocks (web-fetched images without file paths).
+      // Local images already rendered from MEDIA file paths above; skip those
+      // by counting how many file-based renders succeeded and skipping that many
+      // base64 blocks (each local image emits both a MEDIA path and an image block).
+      let skipCount = renderedFromFile.size;
+      for (const entry of this.result?.content ?? []) {
+        if (entry.type === "image" && typeof entry.data === "string" && entry.data.length > 0) {
+          if (skipCount > 0) {
+            skipCount--;
+            continue;
+          }
+          const img = new PiImage(
+            entry.data,
+            entry.mimeType ?? "image/png",
+            { fallbackColor: (s: string) => theme.dim(s) },
+            {
+              maxWidthCells: 60,
+            },
+          );
+          this.addChild(img);
+          this.imageChildren.push(img);
         }
       }
     }
