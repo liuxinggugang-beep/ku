@@ -525,24 +525,24 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
             import("../config/config.js"),
           ]);
 
-        // Canonicalize key so cooldown works regardless of input casing/format
-        const cfg = loadConfig();
-        const canonicalKey = resolveSessionStoreKey({ cfg, sessionKey: trimmedKey });
-
-        // Per-key cooldown to prevent infinite reset loops
-        const now = Date.now();
-        evictExpiredCooldowns(now);
-        const lastReset = resetCooldownMap.get(canonicalKey) ?? 0;
-        if (now - lastReset < RESET_COOLDOWN_MS) {
-          return {
-            ok: false,
-            key: canonicalKey,
-            error: `reset cooldown: last reset was ${now - lastReset}ms ago (minimum ${RESET_COOLDOWN_MS}ms)`,
-          };
-        }
-        resetCooldownMap.set(canonicalKey, now);
-
         try {
+          // Canonicalize key so cooldown works regardless of input casing/format
+          const cfg = loadConfig();
+          const canonicalKey = resolveSessionStoreKey({ cfg, sessionKey: trimmedKey });
+
+          // Per-key cooldown to prevent infinite reset loops
+          const now = Date.now();
+          evictExpiredCooldowns(now);
+          const lastReset = resetCooldownMap.get(canonicalKey) ?? 0;
+          if (now - lastReset < RESET_COOLDOWN_MS) {
+            return {
+              ok: false,
+              key: canonicalKey,
+              error: `reset cooldown: last reset was ${now - lastReset}ms ago (minimum ${RESET_COOLDOWN_MS}ms)`,
+            };
+          }
+          resetCooldownMap.set(canonicalKey, now);
+
           const result = await resetSessionByKey({
             key: trimmedKey,
             reason,
