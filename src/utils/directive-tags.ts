@@ -58,6 +58,7 @@ function isMessageTextPart(part: MessagePart): part is MessageTextPart {
 
 /**
  * Strips inline directive tags from message text blocks while preserving message shape.
+ * Handles content as array (text parts), content as string, and top-level text field.
  * Empty post-strip text stays empty-string to preserve caller semantics.
  */
 export function stripInlineDirectiveTagsFromMessageForDisplay(
@@ -66,20 +67,33 @@ export function stripInlineDirectiveTagsFromMessageForDisplay(
   if (!message) {
     return message;
   }
-  if (!Array.isArray(message.content)) {
-    return message;
+  let result = message;
+  if (Array.isArray(message.content)) {
+    const cleaned = message.content.map((part) => {
+      if (!part || typeof part !== "object") {
+        return part;
+      }
+      const record = part as MessagePart;
+      if (!isMessageTextPart(record)) {
+        return part;
+      }
+      return { ...record, text: stripInlineDirectiveTagsForDisplay(record.text).text };
+    });
+    result = { ...result, content: cleaned };
+  } else if (typeof message.content === "string") {
+    const stripped = stripInlineDirectiveTagsForDisplay(message.content);
+    if (stripped.changed) {
+      result = { ...result, content: stripped.text };
+    }
   }
-  const cleaned = message.content.map((part) => {
-    if (!part || typeof part !== "object") {
-      return part;
+  // Also strip from top-level text field (some message shapes use text instead of content)
+  if (typeof result.text === "string") {
+    const stripped = stripInlineDirectiveTagsForDisplay(result.text);
+    if (stripped.changed) {
+      result = { ...result, text: stripped.text };
     }
-    const record = part as MessagePart;
-    if (!isMessageTextPart(record)) {
-      return part;
-    }
-    return { ...record, text: stripInlineDirectiveTagsForDisplay(record.text).text };
-  });
-  return { ...message, content: cleaned };
+  }
+  return result;
 }
 
 export function parseInlineDirectives(
