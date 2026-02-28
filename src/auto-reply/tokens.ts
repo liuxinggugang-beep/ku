@@ -11,9 +11,12 @@ export function isSilentReplyText(
     return false;
   }
   const escaped = escapeRegExp(token);
-  // Match only the exact silent token with optional surrounding whitespace.
-  // This prevents
-  // substantive replies ending with NO_REPLY from being suppressed (#19537).
+  // Use \s (which includes Unicode whitespace like U+3000 ideographic space) so that
+  // a bare token surrounded by any whitespace is correctly treated as silent.
+  // The ^ and $ anchors prevent false-positives: CJK text containing the token
+  // won't match because the non-whitespace CJK characters aren't consumed by \s.
+  // The original bug (#24773) was caused by \W/\b anchors matching all non-ASCII
+  // characters — \s is safe here because it only matches whitespace, not CJK text.
   return new RegExp(`^\\s*${escaped}\\s*$`).test(text);
 }
 
