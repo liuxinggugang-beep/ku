@@ -51,4 +51,28 @@ describe("checkBrowserOrigin", () => {
     });
     expect(result.ok).toBe(false);
   });
+
+  it("accepts chrome-extension origin when request host is loopback", () => {
+    const result = checkBrowserOrigin({
+      requestHost: "127.0.0.1:18789",
+      origin: "chrome-extension://addmfjnnbkajohlifgllahaaiiopcppo",
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("accepts chrome-extension origin when request host is localhost", () => {
+    const result = checkBrowserOrigin({
+      requestHost: "localhost:18789",
+      origin: "chrome-extension://abcdefghijklmnop",
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects chrome-extension origin when request host is not loopback", () => {
+    const result = checkBrowserOrigin({
+      requestHost: "gateway.example.com:18789",
+      origin: "chrome-extension://addmfjnnbkajohlifgllahaaiiopcppo",
+    });
+    expect(result.ok).toBe(false);
+  });
 });
