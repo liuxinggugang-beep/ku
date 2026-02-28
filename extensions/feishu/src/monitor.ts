@@ -245,8 +245,9 @@ async function fetchBotOpenId(account: ResolvedFeishuAccount): Promise<string | 
 
 /**
  * Register common event handlers on an EventDispatcher.
- * When fireAndForget is true (webhook mode), message handling is not awaited
- * to avoid blocking the HTTP response (Lark requires <3s response).
+ * Message handling is always fire-and-forget so callbacks can ACK quickly.
+ * When fireAndForget is true (webhook mode), reaction/card handlers also run
+ * in the background to avoid blocking the HTTP response (Lark requires <3s response).
  */
 function registerEventHandlers(
   eventDispatcher: Lark.EventDispatcher,
@@ -263,24 +264,20 @@ function registerEventHandlers(
   const error = runtime?.error ?? console.error;
 
   eventDispatcher.register({
-    "im.message.receive_v1": async (data) => {
+    "im.message.receive_v1": (data) => {
       try {
         const event = data as unknown as FeishuMessageEvent;
-        const promise = handleFeishuMessage({
+        // WS callbacks also need to return quickly so Feishu can ACK events in time.
+        void handleFeishuMessage({
           cfg,
           event,
           botOpenId: botOpenIds.get(accountId),
           runtime,
           chatHistories,
           accountId,
+        }).catch((err) => {
+          error(`feishu[${accountId}]: error handling message: ${String(err)}`);
         });
-        if (fireAndForget) {
-          promise.catch((err) => {
-            error(`feishu[${accountId}]: error handling message: ${String(err)}`);
-          });
-        } else {
-          await promise;
-        }
       } catch (err) {
         error(`feishu[${accountId}]: error handling message: ${String(err)}`);
       }
