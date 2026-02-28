@@ -495,7 +495,9 @@ export function createOpenClawCodingTools(options?: {
             const canonicalTargets = await Promise.all(
               targetCandidates.map((target) => resolvePathViaExistingAncestor(target)),
             );
-            const dedupedTargets = [...new Set(canonicalTargets)];
+            const dedupedTargets = [...new Set(canonicalTargets)].toSorted((a, b) =>
+              a.localeCompare(b),
+            );
             const lockTargets = dedupedTargets.length > 0 ? dedupedTargets : [workspaceRoot];
 
             const runWithQueues = async (idx: number): Promise<unknown> => {

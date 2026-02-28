@@ -608,7 +608,12 @@ export function wrapToolMutationLock(
       const record =
         normalized ??
         (params && typeof params === "object" ? (params as Record<string, unknown>) : undefined);
-      const filePathRaw = record?.path;
+      const filePathRaw =
+        typeof record?.path === "string"
+          ? record.path
+          : typeof record?.file_path === "string"
+            ? record.file_path
+            : undefined;
       if (typeof filePathRaw !== "string" || !filePathRaw.trim()) {
         return tool.execute(toolCallId, params, signal, onUpdate);
       }

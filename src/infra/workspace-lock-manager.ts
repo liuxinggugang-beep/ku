@@ -34,6 +34,12 @@ type HeldLock = {
   ownerId: string;
 };
 
+type StaleCheckResult = {
+  stale: boolean;
+  payload: LockPayload | null;
+  mtimeMs: number | null;
+};
+
 export type WorkspaceLockHandle = {
   lockPath: string;
   release: () => Promise<void>;
@@ -110,35 +116,81 @@ async function readPayload(lockPath: string): Promise<LockPayload | null> {
   }
 }
 
-async function isStaleLock(lockPath: string, ttlMs: number): Promise<boolean> {
+async function isStaleLock(lockPath: string, ttlMs: number): Promise<StaleCheckResult> {
   const payload = await readPayload(lockPath);
   if (payload) {
     if (!Number.isFinite(Date.parse(payload.createdAt))) {
-      return true;
+      const stat = await fs.stat(lockPath).catch(() => null);
+      return { stale: true, payload, mtimeMs: stat?.mtimeMs ?? null };
     }
 
     if (payload.pid && isPidAlive(payload.pid)) {
       // Only treat live PID locks as fresh when owner metadata exists AND the lease is current.
       // This supports lease refresh for long mutations and allows stale reclaim if lease renewal stops.
       if (payload.ownerId && !isTimestampExpired(payload.expiresAt)) {
-        return false;
+        const stat = await fs.stat(lockPath).catch(() => null);
+        return { stale: false, payload, mtimeMs: stat?.mtimeMs ?? null };
       }
     }
 
     if (payload.pid && !isPidAlive(payload.pid)) {
-      return true;
+      const stat = await fs.stat(lockPath).catch(() => null);
+      return { stale: true, payload, mtimeMs: stat?.mtimeMs ?? null };
     }
 
     if (isTimestampExpired(payload.expiresAt)) {
-      return true;
+      const stat = await fs.stat(lockPath).catch(() => null);
+      return { stale: true, payload, mtimeMs: stat?.mtimeMs ?? null };
     }
   }
 
   try {
     const stat = await fs.stat(lockPath);
-    return Date.now() - stat.mtimeMs > ttlMs;
+    return { stale: Date.now() - stat.mtimeMs > ttlMs, payload, mtimeMs: stat.mtimeMs };
   } catch {
-    return true;
+    return { stale: true, payload, mtimeMs: null };
+  }
+}
+
+function payloadEquals(a: LockPayload | null, b: LockPayload | null): boolean {
+  if (!a || !b) {
+    return a === b;
+  }
+  return (
+    a.pid === b.pid &&
+    a.ownerId === b.ownerId &&
+    a.createdAt === b.createdAt &&
+    a.expiresAt === b.expiresAt &&
+    a.targetPath === b.targetPath &&
+    a.kind === b.kind
+  );
+}
+
+async function removeLockIfUnchanged(
+  lockPath: string,
+  staleCheck: StaleCheckResult,
+): Promise<void> {
+  if (!staleCheck.stale) {
+    return;
+  }
+
+  const currentPayload = await readPayload(lockPath);
+  let currentMtimeMs: number | null = null;
+  try {
+    const stat = await fs.stat(lockPath);
+    currentMtimeMs = stat.mtimeMs;
+  } catch {
+    return;
+  }
+
+  const payloadMatched = payloadEquals(currentPayload, staleCheck.payload);
+  const mtimeMatched =
+    staleCheck.mtimeMs === null ||
+    currentMtimeMs === staleCheck.mtimeMs ||
+    Math.abs(currentMtimeMs - staleCheck.mtimeMs) < 1;
+
+  if (payloadMatched && mtimeMatched) {
+    await fs.rm(lockPath, { force: true }).catch(() => undefined);
   }
 }
 
@@ -241,8 +293,9 @@ export async function acquireWorkspaceLock(
         throw err;
       }
 
-      if (await isStaleLock(lockPath, ttlMs)) {
-        await fs.rm(lockPath, { force: true }).catch(() => undefined);
+      const staleCheck = await isStaleLock(lockPath, ttlMs);
+      if (staleCheck.stale) {
+        await removeLockIfUnchanged(lockPath, staleCheck);
         continue;
       }
 
