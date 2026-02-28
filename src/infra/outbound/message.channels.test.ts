@@ -223,6 +223,35 @@ describe("gateway url override hardening", () => {
     };
     expect(call.params?.agentId).toBe("work");
   });
+
+  it("forwards threadId in gateway send params (forum topic delivery)", async () => {
+    setRegistry(
+      createTestRegistry([
+        {
+          pluginId: "mattermost",
+          source: "test",
+          plugin: {
+            ...createMattermostLikePlugin({ onSendText: () => {} }),
+            outbound: { deliveryMode: "gateway" },
+          },
+        },
+      ]),
+    );
+
+    callGatewayMock.mockResolvedValueOnce({ messageId: "m-thread" });
+    await sendMessage({
+      cfg: {},
+      to: "channel:town-square",
+      content: "topic message",
+      channel: "mattermost",
+      threadId: "285",
+    });
+
+    const call = callGatewayMock.mock.calls[0]?.[0] as {
+      params?: Record<string, unknown>;
+    };
+    expect(call.params?.threadId).toBe("285");
+  });
 });
 
 const emptyRegistry = createTestRegistry([]);
