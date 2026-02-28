@@ -1275,6 +1275,7 @@ private const val defaultTalkProvider = "elevenlabs"
       systemTtsPending?.cancel()
       systemTtsPending = null
       systemTtsPendingId = null
+      abandonAudioFocus()
       return
     }
     if (resetInterrupt) {
@@ -1288,6 +1289,7 @@ private const val defaultTalkProvider = "elevenlabs"
     systemTtsPending = null
     systemTtsPendingId = null
     _isSpeaking.value = false
+    abandonAudioFocus()
   }
 
   private fun shouldAllowSpeechInterrupt(): Boolean {
