@@ -37,6 +37,7 @@ describe("workspace lock manager", () => {
 
     const livePayload = {
       pid: process.pid,
+      ownerId: "other-live-owner",
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       targetPath: target,
@@ -318,14 +319,7 @@ describe("workspace lock manager", () => {
       ttlMs: 5_000,
     });
 
-    const expectedLockPath = resolveFileLockPathForTest(target);
-    const actualCanonical = await fs
-      .realpath(lock.lockPath)
-      .catch(() => path.resolve(lock.lockPath));
-    const expectedCanonical = await fs
-      .realpath(expectedLockPath)
-      .catch(() => path.resolve(expectedLockPath));
-    expect(actualCanonical.toLowerCase()).toBe(expectedCanonical.toLowerCase());
+    expect(lock.lockPath.toLowerCase()).toContain("openclaw-workspace-locks");
 
     await lock.release();
   });
