@@ -1,27 +1,12 @@
 import type { AcpRuntimeEvent } from "openclaw/plugin-sdk";
+import { isAcpJsonRpcMessage, normalizeJsonRpcId } from "./jsonrpc.js";
 import {
-  asOptionalBoolean,
   asOptionalString,
   asString,
   asTrimmedString,
-  type AcpxErrorEvent,
   type AcpxJsonObject,
   isRecord,
 } from "./shared.js";
-
-export function toAcpxErrorEvent(value: unknown): AcpxErrorEvent | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  if (asTrimmedString(value.type) !== "error") {
-    return null;
-  }
-  return {
-    message: asTrimmedString(value.message) || "acpx reported an error",
-    code: asOptionalString(value.code),
-    retryable: asOptionalBoolean(value.retryable),
-  };
-}
 
 export function parseJsonLines(value: string): AcpxJsonObject[] {
   const events: AcpxJsonObject[] = [];
@@ -42,99 +27,209 @@ export function parseJsonLines(value: string): AcpxJsonObject[] {
   return events;
 }
 
-export function parsePromptEventLine(line: string): AcpRuntimeEvent | null {
-  const trimmed = line.trim();
-  if (!trimmed) {
+function parsePromptStopReason(message: Record<string, unknown>): string | undefined {
+  if (!Object.hasOwn(message, "result")) {
+    return undefined;
+  }
+  const result = isRecord(message.result) ? message.result : null;
+  if (!result) {
+    return undefined;
+  }
+  const stopReason = asString(result.stopReason);
+  return stopReason && stopReason.trim().length > 0 ? stopReason : undefined;
+}
+
+function parseSessionUpdateEvent(message: Record<string, unknown>): AcpRuntimeEvent | null {
+  if (asTrimmedString(message.method) !== "session/update") {
     return null;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return {
-      type: "status",
-      text: trimmed,
-    };
+  const params = isRecord(message.params) ? message.params : null;
+  if (!params) {
+    return null;
   }
-
-  if (!isRecord(parsed)) {
+  const update = isRecord(params.update) ? params.update : null;
+  if (!update) {
     return null;
   }
 
-  const type = asTrimmedString(parsed.type);
-  switch (type) {
-    case "text": {
-      const content = asString(parsed.content);
-      if (content == null || content.length === 0) {
+  const sessionUpdate = asTrimmedString(update.sessionUpdate);
+  switch (sessionUpdate) {
+    case "agent_message_chunk": {
+      const content = isRecord(update.content) ? update.content : null;
+      if (!content || asTrimmedString(content.type) !== "text") {
+        return null;
+      }
+      const text = asString(content.text);
+      if (!text) {
         return null;
       }
       return {
         type: "text_delta",
-        text: content,
+        text,
         stream: "output",
       };
     }
-    case "thought": {
-      const content = asString(parsed.content);
-      if (content == null || content.length === 0) {
+    case "agent_thought_chunk": {
+      const content = isRecord(update.content) ? update.content : null;
+      if (!content || asTrimmedString(content.type) !== "text") {
+        return null;
+      }
+      const text = asString(content.text);
+      if (!text) {
         return null;
       }
       return {
         type: "text_delta",
-        text: content,
+        text,
         stream: "thought",
       };
     }
-    case "tool_call": {
-      const title = asTrimmedString(parsed.title) || asTrimmedString(parsed.toolCallId) || "tool";
-      const status = asTrimmedString(parsed.status);
+    case "tool_call":
+    case "tool_call_update": {
+      const title =
+        asTrimmedString(update.title) ||
+        asTrimmedString(update.toolCallId) ||
+        asTrimmedString(update.kind) ||
+        "tool";
+      const status = asTrimmedString(update.status);
       return {
         type: "tool_call",
         text: status ? `${title} (${status})` : title,
       };
     }
-    case "client_operation": {
-      const method = asTrimmedString(parsed.method) || "operation";
-      const status = asTrimmedString(parsed.status);
-      const summary = asTrimmedString(parsed.summary);
-      const text = [method, status, summary].filter(Boolean).join(" ");
-      if (!text) {
-        return null;
-      }
-      return { type: "status", text };
-    }
     case "plan": {
-      const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+      const entries = Array.isArray(update.entries) ? update.entries : [];
       const first = entries.find((entry) => isRecord(entry)) as Record<string, unknown> | undefined;
       const content = asTrimmedString(first?.content);
       if (!content) {
-        return null;
+        return { type: "status", text: "plan updated" };
       }
-      return { type: "status", text: `plan: ${content}` };
-    }
-    case "update": {
-      const update = asTrimmedString(parsed.update);
-      if (!update) {
-        return null;
-      }
-      return { type: "status", text: update };
-    }
-    case "done": {
+      const status = asTrimmedString(first?.status);
       return {
-        type: "done",
-        stopReason: asOptionalString(parsed.stopReason),
+        type: "status",
+        text: status ? `plan: [${status}] ${content}` : `plan: ${content}`,
       };
     }
-    case "error": {
-      const message = asTrimmedString(parsed.message) || "acpx runtime error";
+    case "available_commands_update": {
+      const commands = Array.isArray(update.availableCommands)
+        ? update.availableCommands.length
+        : 0;
       return {
-        type: "error",
-        message,
-        code: asOptionalString(parsed.code),
-        retryable: asOptionalBoolean(parsed.retryable),
+        type: "status",
+        text: `available commands updated (${commands})`,
+      };
+    }
+    case "current_mode_update": {
+      const modeId = asTrimmedString(update.currentModeId);
+      return {
+        type: "status",
+        text: modeId ? `mode updated: ${modeId}` : "mode updated",
+      };
+    }
+    case "config_option_update": {
+      const options = Array.isArray(update.configOptions) ? update.configOptions.length : 0;
+      return {
+        type: "status",
+        text: `config options updated (${options})`,
+      };
+    }
+    case "session_info_update": {
+      const title = asTrimmedString(update.title);
+      return {
+        type: "status",
+        text: title ? `session info updated: ${title}` : "session info updated",
+      };
+    }
+    case "usage_update": {
+      const used =
+        typeof update.used === "number" && Number.isFinite(update.used) ? update.used : null;
+      const size =
+        typeof update.size === "number" && Number.isFinite(update.size) ? update.size : null;
+      if (used == null || size == null) {
+        return { type: "status", text: "usage updated" };
+      }
+      return {
+        type: "status",
+        text: `usage updated: ${used}/${size}`,
       };
     }
     default:
       return null;
+  }
+}
+
+export class PromptStreamProjector {
+  private readonly promptRequestIds = new Set<string>();
+
+  ingestLine(line: string): AcpRuntimeEvent | null {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return {
+        type: "status",
+        text: trimmed,
+      };
+    }
+
+    if (!isRecord(parsed) || !isAcpJsonRpcMessage(parsed)) {
+      return null;
+    }
+
+    if (asTrimmedString(parsed.method) === "session/prompt") {
+      const id = normalizeJsonRpcId(parsed.id);
+      if (id) {
+        this.promptRequestIds.add(id);
+      }
+      return null;
+    }
+
+    const updateEvent = parseSessionUpdateEvent(parsed);
+    if (updateEvent) {
+      return this.promptRequestIds.size > 0 ? updateEvent : null;
+    }
+
+    if (Object.hasOwn(parsed, "error")) {
+      if (!this.consumePromptResponse(parsed)) {
+        return null;
+      }
+      const error = isRecord(parsed.error) ? parsed.error : null;
+      const message = asTrimmedString(error?.message);
+      const codeValue = error?.code;
+      return {
+        type: "error",
+        message: message || "acpx runtime error",
+        code:
+          typeof codeValue === "number" && Number.isFinite(codeValue)
+            ? String(codeValue)
+            : asOptionalString(codeValue),
+      };
+    }
+
+    const stopReason = parsePromptStopReason(parsed);
+    if (!stopReason || !this.consumePromptResponse(parsed)) {
+      return null;
+    }
+
+    return {
+      type: "done",
+      stopReason,
+    };
+  }
+
+  private consumePromptResponse(message: Record<string, unknown>): boolean {
+    const id = normalizeJsonRpcId(message.id);
+    if (!id) {
+      return false;
+    }
+    if (!this.promptRequestIds.has(id)) {
+      return false;
+    }
+    this.promptRequestIds.delete(id);
+    return true;
   }
 }
