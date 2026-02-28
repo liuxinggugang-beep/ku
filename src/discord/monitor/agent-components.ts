@@ -414,12 +414,35 @@ function parseAgentComponentData(data: ComponentData): {
   if (!data || typeof data !== "object") {
     return null;
   }
+
+  // Carbon parses "key:componentId=xxx" into { componentId: "xxx" }
+  // Components v2 / other builders may use { cid: "xxx" } (e.g. occomp:cid=xxx).
+  const raw =
+    ("cid" in data
+      ? (data as Record<string, unknown>).cid
+      : (data as Record<string, unknown>).componentId) ??
+    (data as Record<string, unknown>).componentId;
+
+  const decodeSafe = (value: string): string => {
+    // `cid` values may be raw (not URI-encoded). Guard against malformed % sequences.
+    // Only attempt decoding when it looks like it contains percent-encoding.
+    if (!value.includes("%")) {
+      return value;
+    }
+    // If it has a % but not a valid %XX sequence, skip decode.
+    if (!/%[0-9A-Fa-f]{2}/.test(value)) {
+      return value;
+    }
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  };
+
   const componentId =
-    typeof data.componentId === "string"
-      ? decodeURIComponent(data.componentId)
-      : typeof data.componentId === "number"
-        ? String(data.componentId)
-        : null;
+    typeof raw === "string" ? decodeSafe(raw) : typeof raw === "number" ? String(raw) : null;
+
   if (!componentId) {
     return null;
   }
