@@ -79,8 +79,14 @@ function extractApplyPatchTargets(params: unknown): string[] {
   if (!params || typeof params !== "object") {
     return [];
   }
-  const patch = (params as { patch?: unknown }).patch;
-  if (typeof patch !== "string" || !patch.trim()) {
+  const payload = params as { input?: unknown; patch?: unknown };
+  const patch =
+    typeof payload.input === "string" && payload.input.trim()
+      ? payload.input
+      : typeof payload.patch === "string" && payload.patch.trim()
+        ? payload.patch
+        : "";
+  if (!patch) {
     return [];
   }
 
@@ -490,12 +496,22 @@ export function createOpenClawCodingTools(options?: {
             const runWithQueues = async (idx: number): Promise<unknown> => {
               if (idx >= lockTargets.length) {
                 const locks = [] as Awaited<ReturnType<typeof acquireWorkspaceLock>>[];
+                let refreshTimer: ReturnType<typeof setInterval> | undefined;
                 try {
                   for (const lockTarget of lockTargets) {
                     locks.push(await acquireWorkspaceLock(lockTarget, { kind: "file" }));
                   }
+                  refreshTimer = setInterval(() => {
+                    for (const lock of locks) {
+                      void lock.refresh();
+                    }
+                  }, 10_000);
+                  refreshTimer.unref?.();
                   return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
                 } finally {
+                  if (refreshTimer) {
+                    clearInterval(refreshTimer);
+                  }
                   for (let i = locks.length - 1; i >= 0; i -= 1) {
                     await locks[i]?.release();
                   }
