@@ -151,6 +151,7 @@ private const val defaultTalkProvider = "elevenlabs"
   // Interrupt-on-speech is disabled by default: starting a SpeechRecognizer during
   // TTS creates an audio session conflict on OxygenOS/OnePlus that causes AudioTrack
   // write to return 0 and MediaPlayer to error. Can be enabled via gateway talk config.
+  private var activeProviderIsElevenLabs: Boolean = true
   private var interruptOnSpeech: Boolean = false
   private var voiceOverrideActive = false
   private var modelOverrideActive = false
@@ -163,6 +164,7 @@ private const val defaultTalkProvider = "elevenlabs"
   private val completedRunTexts = LinkedHashMap<String, String>()
   private var chatSubscribedSessionKey: String? = null
 
+  private var ttsJob: Job? = null
   private var player: MediaPlayer? = null
   private var streamingSource: StreamingMediaDataSource? = null
   private var pcmTrack: AudioTrack? = null
@@ -255,6 +257,12 @@ private const val defaultTalkProvider = "elevenlabs"
       json.parseToJsonElement(payloadJson).asObjectOrNull()
     } catch (_: Throwable) { null } ?: return
 
+    // Only speak events for the active session — prevents TTS leaking from
+    // concurrent sessions/channels (privacy + correctness).
+    val eventSession = payload["sessionKey"]?.asStringOrNull()
+    val activeSession = mainSessionKey.ifBlank { "main" }
+    if (eventSession != null && eventSession != activeSession) return
+
     val stream = payload["stream"]?.asStringOrNull() ?: return
     if (stream != "assistant") return  // Only speak assistant text
     val data = payload["data"]?.asObjectOrNull() ?: return
@@ -264,6 +272,7 @@ private const val defaultTalkProvider = "elevenlabs"
 
     // Start streaming session if not already active
     if (streamingTts == null) {
+      if (!activeProviderIsElevenLabs) return  // Non-ElevenLabs provider — skip streaming TTS
       val voiceId = currentVoiceId ?: defaultVoiceId
       val apiKey = this.apiKey
       if (voiceId == null || apiKey == null) {
@@ -320,24 +329,27 @@ private const val defaultTalkProvider = "elevenlabs"
   private fun finishStreamingTts() {
     streamingFullText = ""
     val tts = streamingTts ?: return
+    // Null out immediately so the next response creates a fresh TTS instance.
+    // The drain coroutine below holds a reference to this instance for cleanup.
+    streamingTts = null
     tts.finish()
     scope.launch {
       delay(500)
       while (tts.isPlaying.value) { delay(200) }
       _isSpeaking.value = false
       _statusText.value = "Ready"
-      // Only null out streamingTts if it still points to this instance —
-      // a restart may have already replaced it with a new TTS.
-      if (streamingTts === tts) streamingTts = null
     }
   }
 
   fun playTtsForText(text: String) {
-    scope.launch {
+    // Cancel any in-flight TTS before starting a new one.
+    ttsJob?.cancel()
+    ttsJob = scope.launch {
       reloadConfig()
       _isSpeaking.value = true
       _statusText.value = "Speaking…"
       playAssistant(text)
+      ttsJob = null
     }
   }
 
@@ -365,8 +377,20 @@ private const val defaultTalkProvider = "elevenlabs"
     val pending = pendingRunId
     if (pending == null || runId != pending) {
       if (ttsOnAllResponses && state in listOf("final", "error", "aborted")) {
-        if (streamingTts != null) {
+        val stts = streamingTts
+        if (stts != null) {
+          // Check if streaming TTS actually received audio from ElevenLabs.
+          // Invalid keys or network errors may allow the WebSocket to connect
+          // but return no audio — detect this and fall back to system TTS.
+          val didReceiveAudio = stts.hasReceivedAudio
           finishStreamingTts()
+          if (!didReceiveAudio && state == "final") {
+            val text = extractTextFromChatEventMessage(obj["message"])
+            if (!text.isNullOrBlank()) {
+              Log.d(tag, "streaming TTS produced no audio; falling back to non-streaming")
+              playTtsForText(text)
+            }
+          }
         } else if (state == "final") {
           // No streaming was active — fall back to non-streaming
           val text = extractTextFromChatEventMessage(obj["message"])
@@ -845,12 +869,15 @@ private const val defaultTalkProvider = "elevenlabs"
         Log.d(tag, "elevenlabs stream ok durMs=${SystemClock.elapsedRealtime() - ttsStarted}")
       }
     } catch (err: Throwable) {
+      // Cancellation = intentional stop (e.g. new TTS replacing old one). Don't fall back.
+      if (err is CancellationException) throw err
       Log.w(tag, "speak failed: ${err.message ?: err::class.simpleName}; falling back to system voice")
       try {
         _usingFallbackTts.value = true
         _statusText.value = "Speaking (System)…"
         speakWithSystemTts(cleaned)
       } catch (fallbackErr: Throwable) {
+        if (fallbackErr is CancellationException) throw fallbackErr
         _statusText.value = "Speak failed: ${fallbackErr.message ?: fallbackErr::class.simpleName}"
         Log.w(tag, "system voice failed: ${fallbackErr.message ?: fallbackErr::class.simpleName}")
       }
@@ -1318,7 +1345,12 @@ private const val defaultTalkProvider = "elevenlabs"
       apiKey = key ?: envKey?.takeIf { it.isNotEmpty() }
       Log.d(tag, "reloadConfig apiKey=${if (apiKey != null) "set" else "null"} voiceId=$defaultVoiceId")
       if (interrupt != null) interruptOnSpeech = interrupt
-      if (activeProvider != defaultTalkProvider) {
+      activeProviderIsElevenLabs = activeProvider == defaultTalkProvider
+      if (!activeProviderIsElevenLabs) {
+        // Clear ElevenLabs credentials so playAssistant won't attempt ElevenLabs calls
+        apiKey = null
+        defaultVoiceId = null
+        if (!voiceOverrideActive) currentVoiceId = null
         Log.w(tag, "talk provider $activeProvider unsupported; using system voice fallback")
       } else if (selection?.normalizedPayload == true) {
         Log.d(tag, "talk config provider=elevenlabs")

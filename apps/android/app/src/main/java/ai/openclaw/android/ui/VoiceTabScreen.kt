@@ -88,6 +88,7 @@ fun VoiceTabScreen(viewModel: MainViewModel) {
   val isConnected by viewModel.isConnected.collectAsState()
   val gatewayStatus by viewModel.statusText.collectAsState()
   val micEnabled by viewModel.micEnabled.collectAsState()
+  val micCooldown by viewModel.micCooldown.collectAsState()
   val micStatusText by viewModel.micStatusText.collectAsState()
   val micLiveTranscript by viewModel.micLiveTranscript.collectAsState()
   val micQueuedMessages by viewModel.micQueuedMessages.collectAsState()
@@ -253,6 +254,7 @@ fun VoiceTabScreen(viewModel: MainViewModel) {
 
         Button(
           onClick = {
+            if (micCooldown) return@Button
             if (micEnabled) {
               viewModel.setMicEnabled(false)
               return@Button
@@ -264,13 +266,16 @@ fun VoiceTabScreen(viewModel: MainViewModel) {
               requestMicPermission.launch(Manifest.permission.RECORD_AUDIO)
             }
           },
+          enabled = !micCooldown,
           shape = CircleShape,
           contentPadding = PaddingValues(0.dp),
           modifier = Modifier.size(86.dp),
           colors =
             ButtonDefaults.buttonColors(
-              containerColor = if (micEnabled) mobileDanger else mobileAccent,
+              containerColor = if (micCooldown) mobileTextSecondary else if (micEnabled) mobileDanger else mobileAccent,
               contentColor = Color.White,
+              disabledContainerColor = mobileTextSecondary,
+              disabledContentColor = Color.White.copy(alpha = 0.5f),
             ),
         ) {
           Icon(
