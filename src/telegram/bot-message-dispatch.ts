@@ -9,6 +9,11 @@ import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { resolveChunkMode } from "../auto-reply/chunk.js";
 import { clearHistoryEntriesIfEnabled } from "../auto-reply/reply/history.js";
 import { dispatchReplyWithBufferedBlockDispatcher } from "../auto-reply/reply/provider-dispatcher.js";
+import {
+  isSilentReplyPrefixText,
+  isSilentReplyText,
+  SILENT_REPLY_TOKEN,
+} from "../auto-reply/tokens.js";
 import type { ReplyPayload } from "../auto-reply/types.js";
 import { removeAckReactionAfterReply } from "../channels/ack-reactions.js";
 import { logAckFailure, logTypingFailure } from "../channels/logging.js";
@@ -40,6 +45,14 @@ import {
 } from "./reasoning-lane-coordinator.js";
 import { editMessageTelegram } from "./send.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
+
+export function shouldSuppressTelegramDraftPreviewText(
+  text: string,
+  silentToken: string = SILENT_REPLY_TOKEN,
+): boolean {
+  const trimmed = text.trim();
+  return isSilentReplyText(trimmed, silentToken) || isSilentReplyPrefixText(trimmed, silentToken);
+}
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
 
@@ -263,6 +276,10 @@ export const dispatchTelegramMessage = async ({
       return;
     }
     if (text === lane.lastPartialText) {
+      return;
+    }
+    // Prevent sentinel leakage (e.g. NO_REPLY / NO_ / NO_RE...) into Telegram draft previews.
+    if (shouldSuppressTelegramDraftPreviewText(text, SILENT_REPLY_TOKEN)) {
       return;
     }
     // Mark that we've received streaming content (for forceNewMessage decision).
