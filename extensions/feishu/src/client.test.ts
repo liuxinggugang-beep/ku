@@ -76,18 +76,20 @@ describe("createFeishuWSClient proxy handling", () => {
     expect(options?.agent).toBeUndefined();
   });
 
-  it("uses proxy env precedence: https_proxy first, then HTTPS_PROXY, then http_proxy/HTTP_PROXY", () => {
-    process.env.https_proxy = "http://lower-https:8001";
-    process.env.HTTPS_PROXY = "http://upper-https:8002";
+  it("prefers https proxy env vars over http proxy env vars", () => {
+    // Windows env keys are case-insensitive, so keep both https keys aligned.
+    const httpsProxy = "http://https-proxy:8001";
+    process.env.https_proxy = httpsProxy;
+    process.env.HTTPS_PROXY = httpsProxy;
     process.env.http_proxy = "http://lower-http:8003";
     process.env.HTTP_PROXY = "http://upper-http:8004";
 
     createFeishuWSClient(baseAccount);
 
     expect(httpsProxyAgentCtorMock).toHaveBeenCalledTimes(1);
-    expect(httpsProxyAgentCtorMock).toHaveBeenCalledWith("http://lower-https:8001");
+    expect(httpsProxyAgentCtorMock).toHaveBeenCalledWith(httpsProxy);
     const options = firstWsClientOptions();
-    expect(options.agent).toEqual({ proxyUrl: "http://lower-https:8001" });
+    expect(options.agent).toEqual({ proxyUrl: httpsProxy });
   });
 
   it("passes HTTP_PROXY to ws client when https vars are unset", () => {
