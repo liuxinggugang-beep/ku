@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { acquireWorkspaceLock, withWorkspaceLock } from "./workspace-lock-manager.js";
 
 let fixtureRoot = "";
@@ -15,7 +16,7 @@ async function makeCaseDir(): Promise<string> {
 }
 
 function resolveFileLockPathForTest(targetPath: string): string {
-  const normalizedTarget = path.resolve(targetPath);
+  const normalizedTarget = resolvePathViaExistingAncestorSync(path.resolve(targetPath));
   const digest = createHash("sha256").update(normalizedTarget).digest("hex");
   return path.join(tmpdir(), "openclaw-workspace-locks", `${digest}.lock`);
 }
@@ -41,6 +42,7 @@ describe("workspace lock manager", () => {
       targetPath: target,
       kind: "file",
     };
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
     await fs.writeFile(lockPath, JSON.stringify(livePayload), "utf8");
 
     await expect(
@@ -66,6 +68,7 @@ describe("workspace lock manager", () => {
       targetPath: target,
       kind: "file",
     };
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
     await fs.writeFile(lockPath, JSON.stringify(expiredButLivePayload), "utf8");
 
     const lock = await acquireWorkspaceLock(target, {
@@ -113,6 +116,7 @@ describe("workspace lock manager", () => {
       targetPath: target,
       kind: "file",
     };
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
     await fs.writeFile(lockPath, JSON.stringify(legacyPayload), "utf8");
 
     const lock = await acquireWorkspaceLock(target, {
@@ -137,6 +141,7 @@ describe("workspace lock manager", () => {
       targetPath: workspaceDir,
       kind: "dir",
     };
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
     await fs.writeFile(lockPath, JSON.stringify(stalePayload), "utf8");
 
     const lock = await acquireWorkspaceLock(workspaceDir, {
