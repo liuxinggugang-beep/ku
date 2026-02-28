@@ -40,7 +40,12 @@ export function normalizeModelCompat(model: Model<Api>): Model<Api> {
     }
   }
 
-  const isZai = model.provider === "zai" || baseUrl.includes("api.z.ai");
+  // Zhipu's GLM API (both api.z.ai and open.bigmodel.cn) rejects the `developer` role
+  const isZai =
+    model.provider === "zai" ||
+    model.provider === "zhipu" ||
+    baseUrl.includes("api.z.ai") ||
+    baseUrl.includes("bigmodel.cn");
   const isMoonshot =
     model.provider === "moonshot" ||
     baseUrl.includes("moonshot.ai") ||
