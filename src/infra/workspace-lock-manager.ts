@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isPidAlive } from "../shared/pid-alive.js";
@@ -18,6 +19,7 @@ export type WorkspaceLockOptions = {
 
 type LockPayload = {
   pid: number;
+  ownerId: string;
   createdAt: string;
   expiresAt: string;
   targetPath: string;
@@ -27,6 +29,7 @@ type LockPayload = {
 type HeldLock = {
   count: number;
   lockPath: string;
+  ownerId: string;
 };
 
 export type WorkspaceLockHandle = {
@@ -45,7 +48,16 @@ async function normalizeTargetPath(targetPath: string, kind: WorkspaceLockKind):
   const resolved = path.resolve(targetPath);
   if (kind === "file") {
     await fs.mkdir(path.dirname(resolved), { recursive: true });
-    return resolved;
+    try {
+      return await fs.realpath(resolved);
+    } catch {
+      try {
+        const realDir = await fs.realpath(path.dirname(resolved));
+        return path.join(realDir, path.basename(resolved));
+      } catch {
+        return resolved;
+      }
+    }
   }
   await fs.mkdir(resolved, { recursive: true });
   try {
@@ -84,6 +96,7 @@ async function readPayload(lockPath: string): Promise<LockPayload | null> {
     }
     return {
       pid: parsed.pid,
+      ownerId: typeof parsed.ownerId === "string" ? parsed.ownerId : "",
       createdAt: parsed.createdAt,
       expiresAt: parsed.expiresAt,
       targetPath: parsed.targetPath,
@@ -136,7 +149,12 @@ async function releaseLock(mapKey: string): Promise<void> {
   }
 
   HELD_WORKSPACE_LOCKS.delete(mapKey);
-  await fs.rm(held.lockPath, { force: true }).catch(() => undefined);
+  const payload = await readPayload(held.lockPath);
+  const lockOwnedByThisProcess =
+    payload && payload.pid === process.pid && payload.ownerId === held.ownerId;
+  if (lockOwnedByThisProcess) {
+    await fs.rm(held.lockPath, { force: true }).catch(() => undefined);
+  }
 }
 
 export async function acquireWorkspaceLock(
@@ -168,6 +186,7 @@ export async function acquireWorkspaceLock(
       const now = Date.now();
       const payload: LockPayload = {
         pid: process.pid,
+        ownerId: randomUUID(),
         createdAt: new Date(now).toISOString(),
         expiresAt: new Date(now + ttlMs).toISOString(),
         targetPath: normalizedTarget,
@@ -175,7 +194,7 @@ export async function acquireWorkspaceLock(
       };
       await handle.writeFile(JSON.stringify(payload), "utf8");
       await handle.close();
-      HELD_WORKSPACE_LOCKS.set(mapKey, { count: 1, lockPath });
+      HELD_WORKSPACE_LOCKS.set(mapKey, { count: 1, lockPath, ownerId: payload.ownerId });
       return {
         lockPath,
         release: () => releaseLock(mapKey),

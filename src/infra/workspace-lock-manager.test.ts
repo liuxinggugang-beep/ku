@@ -101,6 +101,62 @@ describe("workspace lock manager", () => {
     await lock.release();
   });
 
+  it("does not remove a lock file if ownership changed before release", async () => {
+    const dir = await makeCaseDir();
+    const target = path.join(dir, "ownership.txt");
+
+    const lock = await acquireWorkspaceLock(target, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+
+    const hijackedPayload = {
+      pid: process.pid,
+      ownerId: "other-owner",
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      targetPath: target,
+      kind: "file",
+    };
+    await fs.writeFile(lock.lockPath, JSON.stringify(hijackedPayload), "utf8");
+
+    await lock.release();
+
+    await expect(fs.stat(lock.lockPath)).resolves.toBeTruthy();
+  });
+
+  it("canonicalizes file targets through symlink aliases", async () => {
+    const dir = await makeCaseDir();
+    const realDir = path.join(dir, "real");
+    const linkDir = path.join(dir, "link");
+    await fs.mkdir(realDir, { recursive: true });
+    await fs.symlink(realDir, linkDir);
+
+    const realTarget = path.join(realDir, "same.txt");
+    const aliasTarget = path.join(linkDir, "same.txt");
+
+    const first = await acquireWorkspaceLock(realTarget, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+
+    const second = await acquireWorkspaceLock(aliasTarget, {
+      kind: "file",
+      timeoutMs: 25,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+
+    expect(second.lockPath).toBe(first.lockPath);
+
+    await second.release();
+    await first.release();
+  });
+
   it("always releases lock in withWorkspaceLock finally path", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "notes.md");
