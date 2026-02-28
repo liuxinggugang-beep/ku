@@ -35,7 +35,7 @@ export type ResetSessionResult =
 
 const ACP_CLEANUP_TIMEOUT_MS = 15_000;
 
-async function runAcpCleanupOp(op: () => Promise<void>): Promise<"ok" | "timeout" | "error"> {
+async function runAcpCleanupOp(op: () => Promise<unknown>): Promise<"ok" | "timeout" | "error"> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), ACP_CLEANUP_TIMEOUT_MS);
