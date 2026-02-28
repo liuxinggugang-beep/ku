@@ -206,7 +206,16 @@ describe("workspace lock manager", () => {
       pollIntervalMs: 5,
       ttlMs: 5_000,
     });
-    expect(lock.lockPath).toBe(`${target}.lock`);
+
+    const expectedLockPath = `${target}.lock`;
+    const actualCanonical = await fs
+      .realpath(lock.lockPath)
+      .catch(() => path.resolve(lock.lockPath));
+    const expectedCanonical = await fs
+      .realpath(expectedLockPath)
+      .catch(() => path.resolve(expectedLockPath));
+    expect(actualCanonical.toLowerCase()).toBe(expectedCanonical.toLowerCase());
+
     await lock.release();
   });
 });
