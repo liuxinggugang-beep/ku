@@ -274,6 +274,56 @@ describe("diagnostics-otel service", () => {
     await service.stop?.(ctx);
   });
 
+  test("includes openclaw.agent label in token metrics", async () => {
+    const service = createDiagnosticsOtelService();
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { metrics: true });
+    await service.start(ctx);
+
+    emitDiagnosticEvent({
+      type: "model.usage",
+      agent: "research",
+      channel: "telegram",
+      provider: "anthropic",
+      model: "claude-3-opus",
+      usage: { input: 100, output: 50, total: 150 },
+    });
+
+    const tokensCounter = telemetryState.counters.get("openclaw.tokens");
+    expect(tokensCounter?.add).toHaveBeenCalled();
+    const firstCall = tokensCounter?.add.mock.calls[0];
+    expect(firstCall?.[1]).toMatchObject({
+      "openclaw.agent": "research",
+      "openclaw.channel": "telegram",
+      "openclaw.provider": "anthropic",
+      "openclaw.model": "claude-3-opus",
+    });
+
+    await service.stop?.(ctx);
+  });
+
+  test("defaults openclaw.agent to unknown when not provided", async () => {
+    const service = createDiagnosticsOtelService();
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { metrics: true });
+    await service.start(ctx);
+
+    emitDiagnosticEvent({
+      type: "model.usage",
+      channel: "telegram",
+      provider: "anthropic",
+      model: "claude-3-opus",
+      usage: { input: 10, total: 10 },
+    });
+
+    const tokensCounter = telemetryState.counters.get("openclaw.tokens");
+    expect(tokensCounter?.add).toHaveBeenCalled();
+    const firstCall = tokensCounter?.add.mock.calls[0];
+    expect(firstCall?.[1]).toMatchObject({
+      "openclaw.agent": "unknown",
+    });
+
+    await service.stop?.(ctx);
+  });
+
   test("appends signal path when endpoint contains non-signal /v1 segment", async () => {
     const service = createDiagnosticsOtelService();
     const ctx = createTraceOnlyContext("https://www.comet.com/opik/api/v1/private/otel");

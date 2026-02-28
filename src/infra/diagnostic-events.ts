@@ -11,6 +11,7 @@ export type DiagnosticUsageEvent = DiagnosticBaseEvent & {
   type: "model.usage";
   sessionKey?: string;
   sessionId?: string;
+  agent?: string;
   channel?: string;
   provider?: string;
   model?: string;
