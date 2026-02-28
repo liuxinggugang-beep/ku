@@ -1434,6 +1434,24 @@ exec ssh -T gateway-host imsg "$@"
 
 如果启用了 `agents.defaults.sandbox`，非主会话可以在 `agents.defaults.sandbox.workspaceRoot` 下使用各自的每范围工作区来覆盖此设置。
 
+### `agents.defaults.systemPromptSuffix`
+
+每次对话轮次追加到系统提示末尾的文本。因为它从配置注入（而非对话历史），所以**在压缩后依然保留** —— 非常适合必须在长会话中永不丢失的持久性行为规则、约束或身份设定。
+
+后缀追加在任何现有的 `extraSystemPrompt`（例如来自频道配置或子代理上下文）_之后_，因此不会替换其他系统提示来源。
+
+> **注意：** 对于 CLI 提供商，后缀行为取决于具体后端：`claude-cli` 仅在第一个轮次接收后缀（会话状态在内部维护）。`codex-cli` 不支持系统提示注入，不会接收后缀。嵌入式提供商（默认，约 99% 的配置使用）在每个轮次都会接收后缀。
+
+```json5
+{
+  agents: {
+    defaults: {
+      systemPromptSuffix: "始终使用中文回复。未经明确批准不得提交到公共仓库。",
+    },
+  },
+}
+```
+
 ### `agents.defaults.repoRoot`
 
 在系统提示的 Runtime 行中显示的可选仓库根目录。如果未设置，OpenClaw 会从工作区（和当前工作目录）向上查找 `.git` 目录进行检测。路径必须存在才能使用。
