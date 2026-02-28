@@ -171,9 +171,22 @@ export async function resetSessionByKey(params: {
       // When called without migrateStore (plugin SDK path), the entry may live
       // under a legacy key that differs from the canonical key. Copy it over so
       // settings are preserved and the store converges to canonical keys.
-      if (legacyKey && store[legacyKey] && !store[primaryKey]) {
-        store[primaryKey] = store[legacyKey];
-        delete store[legacyKey];
+      // Check legacyKey from loadSessionEntry first, then scan target.storeKeys
+      // to catch alias-only entries (e.g. agent:<id>:main when mainKey was renamed).
+      if (!store[primaryKey]) {
+        const legacySrc =
+          (legacyKey && store[legacyKey] ? legacyKey : undefined) ??
+          target.storeKeys.find((k) => k !== primaryKey && store[k]);
+        if (legacySrc) {
+          store[primaryKey] = store[legacySrc];
+          delete store[legacySrc];
+        }
+      }
+      // Clean up any remaining legacy/alias keys that point to stale entries
+      for (const sk of target.storeKeys) {
+        if (sk !== primaryKey && store[sk]) {
+          delete store[sk];
+        }
       }
     }
     const existing = store[primaryKey] ?? entry;
