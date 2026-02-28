@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { SafeOpenError, openFileWithinRoot } from "../infra/fs-safe.js";
@@ -61,6 +62,15 @@ async function validateCanonicalPathWithinRoot(params: {
   }
 }
 
+// Resolve symlinks on a path (e.g. macOS /tmp -> /private/tmp) without throwing.
+function tryRealpathSync(value: string): string {
+  try {
+    return fsSync.realpathSync(value);
+  } catch {
+    return value;
+  }
+}
+
 export function resolvePathWithinRoot(params: {
   rootDir: string;
   requestedPath: string;
@@ -76,11 +86,15 @@ export function resolvePathWithinRoot(params: {
     return { ok: true, path: path.join(root, params.defaultFileName) };
   }
   const resolved = path.resolve(root, raw);
-  const rel = path.relative(root, resolved);
+  // Resolve symlinks (e.g. macOS /tmp -> /private/tmp) so the containment check
+  // compares canonical paths rather than symlink aliases.
+  const realRoot = tryRealpathSync(root);
+  const realResolved = tryRealpathSync(resolved);
+  const rel = path.relative(realRoot, realResolved);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
     return { ok: false, error: `Invalid path: must stay within ${params.scopeLabel}` };
   }
-  return { ok: true, path: resolved };
+  return { ok: true, path: realResolved };
 }
 
 export async function resolveWritablePathWithinRoot(params: {
@@ -190,9 +204,13 @@ async function resolveCheckedPathsWithinRoot(params: {
       scopeLabel: params.scopeLabel,
     });
     if (lexicalPathResult.ok) {
+      // Use the real root path for computing the relative path so that symlink-resolved
+      // paths (e.g. /private/tmp/... from /tmp/...) produce correct relative segments
+      // for openFileWithinRoot, which also resolves the root to its real path.
+      const relativeBase = rootRealPath ?? rootDir;
       return {
         ok: true,
-        relativePath: path.relative(rootDir, lexicalPathResult.path),
+        relativePath: path.relative(relativeBase, lexicalPathResult.path),
         fallbackPath: lexicalPathResult.path,
       };
     }

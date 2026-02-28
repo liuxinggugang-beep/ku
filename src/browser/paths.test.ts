@@ -136,7 +136,10 @@ describe("resolveExistingPathsWithinRoot", () => {
           requestedPaths: ["leak.txt"],
         });
 
-        expectInvalidResult(result, "regular non-symlink file");
+        // Symlink escape is now caught earlier during symlink-aware path resolution
+        // (the symlink target resolves outside the root), so the error comes from
+        // resolvePathWithinRoot rather than the openFileWithinRoot symlink check.
+        expectInvalidResult(result, "must stay within uploads directory");
       });
     },
   );
@@ -266,6 +269,66 @@ describe("resolvePathWithinRoot", () => {
       expect(result.error).toContain("must stay within uploads directory");
     }
   });
+
+  it.runIf(process.platform !== "win32")(
+    "accepts absolute paths through a symlinked root prefix (e.g. macOS /tmp -> /private/tmp)",
+    async () => {
+      await withFixtureRoot(async ({ baseDir }) => {
+        // Simulate macOS /tmp -> /private/tmp: canonical dir + symlink alias
+        const canonicalDir = path.join(baseDir, "private", "tmp", "uploads");
+        const symlinkBase = path.join(baseDir, "tmp");
+        await fs.mkdir(canonicalDir, { recursive: true });
+        await fs.symlink(path.join(baseDir, "private", "tmp"), symlinkBase);
+        const aliasedRoot = path.join(symlinkBase, "uploads");
+
+        const filePath = path.join(canonicalDir, "ok.txt");
+        await fs.writeFile(filePath, "ok", "utf8");
+
+        // Path through the symlinked alias should be accepted even though
+        // the canonical root differs lexically.
+        const result = resolvePathWithinRoot({
+          rootDir: aliasedRoot,
+          requestedPath: path.join(aliasedRoot, "ok.txt"),
+          scopeLabel: "uploads directory",
+        });
+        expect(result.ok).toBe(true);
+
+        // Canonical absolute path passed with aliased root should also work.
+        const canonicalResult = resolvePathWithinRoot({
+          rootDir: aliasedRoot,
+          requestedPath: filePath,
+          scopeLabel: "uploads directory",
+        });
+        expect(canonicalResult.ok).toBe(true);
+        if (canonicalResult.ok) {
+          expect(canonicalResult.path).toBe(await fs.realpath(filePath));
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "still rejects paths outside root even with symlink resolution",
+    async () => {
+      await withFixtureRoot(async ({ baseDir }) => {
+        const canonicalDir = path.join(baseDir, "private", "tmp", "uploads");
+        const symlinkBase = path.join(baseDir, "tmp");
+        await fs.mkdir(canonicalDir, { recursive: true });
+        await fs.symlink(path.join(baseDir, "private", "tmp"), symlinkBase);
+        const aliasedRoot = path.join(symlinkBase, "uploads");
+
+        const outsideFile = path.join(baseDir, "secret.txt");
+        await fs.writeFile(outsideFile, "secret", "utf8");
+
+        const result = resolvePathWithinRoot({
+          rootDir: aliasedRoot,
+          requestedPath: outsideFile,
+          scopeLabel: "uploads directory",
+        });
+        expect(result.ok).toBe(false);
+      });
+    },
+  );
 });
 
 describe("resolveWritablePathWithinRoot", () => {
