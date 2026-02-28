@@ -1,3 +1,4 @@
+import os from "node:os";
 import { logDebug, logWarn } from "../logger.js";
 import { getLogger } from "../logging.js";
 import { ignoreCiaoCancellationRejection } from "./bonjour-ciao.js";
@@ -89,7 +90,29 @@ export async function startGatewayBonjourAdvertiser(
   }
 
   const { getResponder, Protocol } = await import("@homebridge/ciao");
-  const responder = getResponder();
+
+  // On Windows, ciao's NetworkManager polls network interfaces every ~15s by
+  // spawning `arp -a | findstr ...` via child_process.exec without windowsHide,
+  // which briefly flashes a cmd.exe console window. Passing explicit interface
+  // names makes ciao use its `restrictedInterfaces` path, which skips the
+  // ARP-based discovery entirely and avoids the console flash.
+  // We only restrict to interfaces that are currently routable (non-internal).
+  // If no routable interfaces exist yet (e.g. during boot/resume when only
+  // loopback is up), we fall back to unrestricted mode so ciao can dynamically
+  // discover interfaces as they appear via its 15s polling loop.
+  let responderOpts: Parameters<typeof getResponder>[0];
+  if (process.platform === "win32") {
+    const ifaces = os.networkInterfaces();
+    const routable = Object.entries(ifaces).filter(
+      ([, addrs]) => addrs != null && addrs.some((a) => !a.internal),
+    );
+    if (routable.length > 0) {
+      responderOpts = { interface: routable.map(([name]) => name) };
+    }
+    // When routable is empty, responderOpts stays undefined -- ciao will use
+    // unrestricted mode and pick up interfaces dynamically as they come online.
+  }
+  const responder = getResponder(responderOpts);
 
   // mDNS service instance names are single DNS labels; dots in hostnames (like
   // `Mac.localdomain`) can confuse some resolvers/browsers and break discovery.
