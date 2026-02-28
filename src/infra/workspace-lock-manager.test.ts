@@ -53,6 +53,7 @@ describe("workspace lock manager", () => {
 
     const expiredButLivePayload = {
       pid: process.pid,
+      ownerId: "live-owner",
       createdAt: new Date(Date.now() - 60_000).toISOString(),
       expiresAt: new Date(Date.now() - 1_000).toISOString(),
       targetPath: target,
@@ -68,6 +69,29 @@ describe("workspace lock manager", () => {
         ttlMs: 5_000,
       }),
     ).rejects.toThrow(/workspace lock timeout/);
+  });
+
+  it("reclaims expired live-pid locks that lack ownerId metadata", async () => {
+    const dir = await makeCaseDir();
+    const target = path.join(dir, "legacy.json");
+    const lockPath = `${target}.lock`;
+
+    const legacyPayload = {
+      pid: process.pid,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() - 1_000).toISOString(),
+      targetPath: target,
+      kind: "file",
+    };
+    await fs.writeFile(lockPath, JSON.stringify(legacyPayload), "utf8");
+
+    const lock = await acquireWorkspaceLock(target, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+    await lock.release();
   });
 
   it("reclaims stale lock for directory targets", async () => {

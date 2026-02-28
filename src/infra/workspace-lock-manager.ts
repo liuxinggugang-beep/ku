@@ -115,9 +115,11 @@ async function isStaleLock(lockPath: string, ttlMs: number): Promise<boolean> {
     }
 
     if (payload.pid && isPidAlive(payload.pid)) {
-      // A live owner must not lose the lock just because ttl/expiresAt elapsed.
-      // Without lease renewal, expiring live-owner locks can be reclaimed mid-critical-section.
-      return false;
+      // Trust live owners only when ownerId is present (new format).
+      // Legacy/invalid payloads (missing ownerId) should still age out to avoid PID-reuse wedges.
+      if (payload.ownerId) {
+        return false;
+      }
     }
 
     if (payload.pid && !isPidAlive(payload.pid)) {

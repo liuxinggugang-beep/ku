@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import { describe, expect, it } from "vitest";
 import { wrapToolMutationLock } from "./pi-tools.read.js";
@@ -72,8 +75,11 @@ describe("wrapToolMutationLock", () => {
   });
 
   it("canonicalizes container/host path aliases to the same lock key", async () => {
-    const firstGate = deferred();
+    const gate = deferred();
     const events: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    let firstStarted = false;
 
     const base: AnyAgentTool = {
       name: "write",
@@ -83,11 +89,15 @@ describe("wrapToolMutationLock", () => {
       execute: async (_toolCallId, params) => {
         const record = params as Record<string, unknown>;
         const content = typeof record.content === "string" ? record.content : "";
+        active += 1;
+        maxActive = Math.max(maxActive, active);
         events.push(`start:${content}`);
-        if (content === "one") {
-          await firstGate.promise;
+        if (!firstStarted) {
+          firstStarted = true;
+          await gate.promise;
         }
         events.push(`end:${content}`);
+        active -= 1;
         return textResult(content);
       },
     };
@@ -100,13 +110,62 @@ describe("wrapToolMutationLock", () => {
     const p2 = wrapped.execute("call-2", { path: "/workspace/a.txt", content: "two" });
 
     await waitUntil(() => {
+      expect(events.length).toBe(1);
+    });
+
+    gate.resolve();
+    await Promise.all([p1, p2]);
+
+    expect(maxActive).toBe(1);
+    expect(events).toHaveLength(4);
+  });
+
+  it("serializes symlink aliases to the same file path", async () => {
+    const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mutation-lock-"));
+    const realDir = path.join(fixtureRoot, "real");
+    const linkDir = path.join(fixtureRoot, "link");
+    await fs.mkdir(realDir, { recursive: true });
+    await fs.symlink(realDir, linkDir);
+
+    const gate = deferred();
+    const events: string[] = [];
+
+    const base: AnyAgentTool = {
+      name: "write",
+      label: "write",
+      description: "test write",
+      parameters: {},
+      execute: async (_toolCallId, params) => {
+        const record = params as Record<string, unknown>;
+        const content = typeof record.content === "string" ? record.content : "";
+        events.push(`start:${content}`);
+        if (content === "one") {
+          await gate.promise;
+        }
+        events.push(`end:${content}`);
+        return textResult(content);
+      },
+    };
+
+    const wrapped = wrapToolMutationLock(base, fixtureRoot);
+    const p1 = wrapped.execute("call-1", {
+      path: path.join("real", "same.txt"),
+      content: "one",
+    });
+    const p2 = wrapped.execute("call-2", {
+      path: path.join("link", "same.txt"),
+      content: "two",
+    });
+
+    await waitUntil(() => {
       expect(events).toEqual(["start:one"]);
     });
 
-    firstGate.resolve();
+    gate.resolve();
     await Promise.all([p1, p2]);
-
     expect(events).toEqual(["start:one", "end:one", "start:two", "end:two"]);
+
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
   });
 
   it("allows different paths to run concurrently", async () => {
