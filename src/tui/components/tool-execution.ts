@@ -10,6 +10,7 @@ import {
   Text,
 } from "@mariozechner/pi-tui";
 import { formatToolDetail, resolveToolDisplay } from "../../agents/tool-display.js";
+import { MAX_IMAGE_BYTES } from "../../media/constants.js";
 import { MEDIA_TOKEN_RE, normalizeMediaSource } from "../../media/parse.js";
 import { markdownTheme, theme } from "../theme/theme.js";
 import { sanitizeRenderableText } from "../tui-formatters.js";
@@ -29,7 +30,6 @@ type ToolResult = {
 };
 
 const PREVIEW_LINES = 12;
-const MAX_IMAGE_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
 const MIME_BY_EXT: Record<string, string> = {
   png: "image/png",
@@ -63,7 +63,7 @@ function validateMediaPath(filePath: string): boolean {
     if (!stat.isFile()) {
       return false;
     }
-    if (stat.size > MAX_IMAGE_FILE_SIZE || stat.size === 0) {
+    if (stat.size > MAX_IMAGE_BYTES || stat.size === 0) {
       return false;
     }
   } catch {
