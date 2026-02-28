@@ -38,7 +38,8 @@ vi.mock("../config/sessions.js", () => ({
 }));
 
 vi.mock("../gateway/session-utils.js", async (importOriginal) => {
-  const orig = await importOriginal();
+  // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- required by tsgo
+  const orig = (await importOriginal()) as Record<string, unknown>;
   return {
     ...orig,
     resolveGatewaySessionStoreTarget: (...args: unknown[]) =>
@@ -49,7 +50,8 @@ vi.mock("../gateway/session-utils.js", async (importOriginal) => {
 });
 
 vi.mock("../hooks/internal-hooks.js", async (importOriginal) => {
-  const orig = await importOriginal();
+  // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- required by tsgo
+  const orig = (await importOriginal()) as Record<string, unknown>;
   return {
     ...orig,
     createInternalHookEvent: (...args: unknown[]) => mockCreateInternalHookEvent(...args),
@@ -126,10 +128,9 @@ const dummyLogger = {
   debug: vi.fn(),
 };
 
-const dummyRuntime: PluginRuntime = {
-  mode: "gateway",
+const dummyRuntime = {
   version: "test",
-};
+} as unknown as PluginRuntime;
 
 function makeSessionEntry(overrides?: Record<string, unknown>) {
   return {
