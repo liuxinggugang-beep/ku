@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { loadConfig } from "../config/config.js";
 import {
   loadSessionStore,
@@ -689,6 +690,22 @@ async function finalizeSubagentCleanup(
     const completionReason = resolveCleanupCompletionReason(entry);
     await emitCompletionEndedHookIfNeeded(entry, completionReason);
     logAnnounceGiveUp(entry, deferredDecision.reason);
+    // Notify the parent session that the sub-agent's results were lost.
+    const taskLabel = entry.label || entry.task || entry.runId;
+    try {
+      await callGateway({
+        method: "agent",
+        params: {
+          message: `[System Message] Subagent "${taskLabel}" — results lost (announcement delivery failed)`,
+          sessionKey: entry.requesterSessionKey,
+          deliver: false,
+          idempotencyKey: crypto.randomUUID(),
+        },
+        timeoutMs: 10_000,
+      });
+    } catch {
+      // Best-effort — if this also fails, at least the log line exists.
+    }
     completeCleanupBookkeeping({
       runId,
       entry,
