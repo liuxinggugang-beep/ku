@@ -36,8 +36,8 @@ function resolveSpawnCommand(params: { command: string; args: string[] }): Resol
   }
 
   return {
-    command: params.command,
-    args: params.args,
+    command: "cmd",
+    args: ["/c", params.command, ...params.args],
   };
 }
 
