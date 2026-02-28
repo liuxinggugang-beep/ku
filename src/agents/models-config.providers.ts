@@ -58,6 +58,7 @@ type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
 export type ProviderConfig = NonNullable<ModelsConfig["providers"]>[string];
 
 const MINIMAX_PORTAL_BASE_URL = "https://api.minimax.io/anthropic";
+const MINIMAX_CN_BASE_URL = "https://api.minimaxi.com/anthropic";
 const MINIMAX_DEFAULT_MODEL_ID = "MiniMax-M2.1";
 const MINIMAX_DEFAULT_VISION_MODEL_ID = "MiniMax-VL-01";
 const MINIMAX_DEFAULT_CONTEXT_WINDOW = 200000;
@@ -616,6 +617,44 @@ function buildMinimaxPortalProvider(): ProviderConfig {
   };
 }
 
+// MiniMax China API — same models as the global minimax provider but
+// routed through the China-region endpoint (api.minimaxi.com).
+function buildMinimaxCnProvider(): ProviderConfig {
+  return {
+    baseUrl: MINIMAX_CN_BASE_URL,
+    api: "anthropic-messages",
+    authHeader: true,
+    models: [
+      buildMinimaxTextModel({
+        id: MINIMAX_DEFAULT_MODEL_ID,
+        name: "MiniMax M2.1",
+        reasoning: false,
+      }),
+      buildMinimaxTextModel({
+        id: "MiniMax-M2.1-lightning",
+        name: "MiniMax M2.1 Lightning",
+        reasoning: false,
+      }),
+      buildMinimaxModel({
+        id: MINIMAX_DEFAULT_VISION_MODEL_ID,
+        name: "MiniMax VL 01",
+        reasoning: false,
+        input: ["text", "image"],
+      }),
+      buildMinimaxTextModel({
+        id: "MiniMax-M2.5",
+        name: "MiniMax M2.5",
+        reasoning: true,
+      }),
+      buildMinimaxTextModel({
+        id: "MiniMax-M2.5-Lightning",
+        name: "MiniMax M2.5 Lightning",
+        reasoning: true,
+      }),
+    ],
+  };
+}
+
 function buildMoonshotProvider(): ProviderConfig {
   return {
     baseUrl: MOONSHOT_BASE_URL,
@@ -923,6 +962,14 @@ export async function resolveImplicitProviders(params: {
       ...buildMinimaxPortalProvider(),
       apiKey: MINIMAX_OAUTH_PLACEHOLDER,
     };
+  }
+
+  // MiniMax China API — shares MINIMAX_API_KEY but uses the CN endpoint.
+  const minimaxCnKey =
+    resolveEnvApiKeyVarName("minimax-cn") ??
+    resolveApiKeyFromProfiles({ provider: "minimax-cn", store: authStore });
+  if (minimaxCnKey) {
+    providers["minimax-cn"] = { ...buildMinimaxCnProvider(), apiKey: minimaxCnKey };
   }
 
   const moonshotKey =
