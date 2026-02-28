@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { resolveProcessScopedMap } from "../shared/process-scoped-map.js";
@@ -71,6 +72,34 @@ function resolveLockPath(normalizedTarget: string, kind: WorkspaceLockKind): str
   return kind === "file"
     ? `${normalizedTarget}.lock`
     : path.join(normalizedTarget, ".openclaw.workspace.lock");
+}
+
+function resolveFallbackFileLockPath(normalizedTarget: string): string {
+  const digest = createHash("sha256").update(normalizedTarget).digest("hex");
+  return path.join(tmpdir(), "openclaw-workspace-locks", `${digest}.lock`);
+}
+
+async function openLockHandle(
+  lockPath: string,
+  kind: WorkspaceLockKind,
+  normalizedTarget: string,
+): Promise<{
+  handle: Awaited<ReturnType<typeof fs.open>>;
+  pathUsed: string;
+}> {
+  try {
+    const handle = await fs.open(lockPath, "wx");
+    return { handle, pathUsed: lockPath };
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (kind !== "file" || code !== "ENOENT") {
+      throw err;
+    }
+    const fallback = resolveFallbackFileLockPath(normalizedTarget);
+    await fs.mkdir(path.dirname(fallback), { recursive: true });
+    const handle = await fs.open(fallback, "wx");
+    return { handle, pathUsed: fallback };
+  }
 }
 
 function isTimestampExpired(isoTimestamp: string | undefined): boolean {
@@ -204,7 +233,7 @@ export async function acquireWorkspaceLock(
   const startedAt = Date.now();
   while (Date.now() - startedAt <= timeoutMs) {
     try {
-      const handle = await fs.open(lockPath, "wx");
+      const { handle, pathUsed } = await openLockHandle(lockPath, kind, normalizedTarget);
       let payload: LockPayload | null = null;
       try {
         const now = Date.now();
@@ -219,16 +248,16 @@ export async function acquireWorkspaceLock(
         await handle.writeFile(JSON.stringify(payload), "utf8");
       } catch (writeErr) {
         await handle.close().catch(() => undefined);
-        await fs.rm(lockPath, { force: true }).catch(() => undefined);
+        await fs.rm(pathUsed, { force: true }).catch(() => undefined);
         throw writeErr;
       }
       await handle.close();
       if (!payload) {
         throw new Error(`workspace lock payload creation failed for ${normalizedTarget}`);
       }
-      HELD_WORKSPACE_LOCKS.set(mapKey, { count: 1, lockPath, ownerId: payload.ownerId });
+      HELD_WORKSPACE_LOCKS.set(mapKey, { count: 1, lockPath: pathUsed, ownerId: payload.ownerId });
       return {
-        lockPath,
+        lockPath: pathUsed,
         release: () => releaseLock(mapKey),
         refresh: () => refreshLock(mapKey, ttlMs),
       };
@@ -238,8 +267,20 @@ export async function acquireWorkspaceLock(
         throw err;
       }
 
-      if (await isStaleLock(lockPath, ttlMs)) {
-        await fs.rm(lockPath, { force: true }).catch(() => undefined);
+      const staleCheckPath =
+        kind === "file"
+          ? await (async () => {
+              try {
+                await fs.access(lockPath);
+                return lockPath;
+              } catch {
+                return resolveFallbackFileLockPath(normalizedTarget);
+              }
+            })()
+          : lockPath;
+
+      if (await isStaleLock(staleCheckPath, ttlMs)) {
+        await fs.rm(staleCheckPath, { force: true }).catch(() => undefined);
         continue;
       }
 

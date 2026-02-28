@@ -204,20 +204,20 @@ describe("workspace lock manager", () => {
     await first.release();
   });
 
-  it("does not create parent directories for missing file-lock targets", async () => {
+  it("locks missing nested file targets without creating target directories", async () => {
     const dir = await makeCaseDir();
     const nestedTarget = path.join(dir, "missing", "notes.md");
 
-    await expect(
-      acquireWorkspaceLock(nestedTarget, {
-        kind: "file",
-        timeoutMs: 25,
-        pollIntervalMs: 5,
-        ttlMs: 5_000,
-      }),
-    ).rejects.toBeTruthy();
+    const lock = await acquireWorkspaceLock(nestedTarget, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
 
+    expect(lock.lockPath).toContain(path.join("openclaw-workspace-locks", ""));
     await expect(fs.stat(path.join(dir, "missing"))).rejects.toBeTruthy();
+    await lock.release();
   });
 
   it("cleans lock artifact when payload write fails", async () => {
