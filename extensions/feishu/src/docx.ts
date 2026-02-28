@@ -1274,6 +1274,15 @@ async function updateBlock(
   blockId: string,
   content: string,
 ) {
+  // Feishu rejects update_text_elements when content is empty (code 99992402).
+  // Throw early so the caller gets a clear message instead of an opaque API error.
+  if (!content) {
+    throw new Error(
+      "update_block: content must be a non-empty string. " +
+        "To insert an image into a document, use the upload_image action instead.",
+    );
+  }
+
   const blockInfo = await client.docx.documentBlock.get({
     path: { document_id: docToken, block_id: blockId },
   });
