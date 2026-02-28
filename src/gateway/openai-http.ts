@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createDefaultDeps } from "../cli/deps.js";
 import { agentCommand } from "../commands/agent.js";
+import type { ImageContent } from "../commands/agent/types.js";
 import { emitAgentEvent, onAgentEvent } from "../infra/agent-events.js";
 import { logWarn } from "../logger.js";
 import { defaultRuntime } from "../runtime.js";
@@ -12,6 +13,7 @@ import {
 } from "./agent-prompt.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
+import { authorizeGatewayBearerRequestOrReply } from "./http-auth-helpers.js";
 import { sendJson, setSseHeaders, writeDone } from "./http-common.js";
 import { handleGatewayPostJsonEndpoint } from "./http-endpoint-helpers.js";
 import { resolveAgentIdForRequest, resolveSessionKey } from "./http-utils.js";
@@ -42,13 +44,14 @@ function writeSse(res: ServerResponse, data: unknown) {
 }
 
 function buildAgentCommandInput(params: {
-  prompt: { message: string; extraSystemPrompt?: string };
+  prompt: { message: string; extraSystemPrompt?: string; images?: ImageContent[] };
   sessionKey: string;
   runId: string;
 }) {
   return {
     message: params.prompt.message,
     extraSystemPrompt: params.prompt.extraSystemPrompt,
+    images: params.prompt.images,
     sessionKey: params.sessionKey,
     runId: params.runId,
     deliver: false as const,
@@ -120,14 +123,50 @@ function extractTextContent(content: unknown): string {
   return "";
 }
 
+function extractImageContent(content: unknown): ImageContent[] {
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  const images: ImageContent[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") {
+      continue;
+    }
+    const type = (part as { type?: unknown }).type;
+    if (type !== "image_url") {
+      continue;
+    }
+    const imageUrl = (part as { image_url?: unknown }).image_url;
+    if (!imageUrl || typeof imageUrl !== "object") {
+      continue;
+    }
+    const url = (imageUrl as { url?: unknown }).url;
+    if (typeof url !== "string") {
+      continue;
+    }
+    // Parse data URIs: data:<mimeType>;base64,<data>
+    const dataUriMatch = url.match(/^data:(image\/[^;]+);base64,(.+)$/);
+    if (dataUriMatch) {
+      images.push({
+        type: "image",
+        mimeType: dataUriMatch[1],
+        data: dataUriMatch[2],
+      });
+    }
+  }
+  return images;
+}
+
 function buildAgentPrompt(messagesUnknown: unknown): {
   message: string;
   extraSystemPrompt?: string;
+  images?: ImageContent[];
 } {
   const messages = asMessages(messagesUnknown);
 
   const systemParts: string[] = [];
   const conversationEntries: ConversationEntry[] = [];
+  const allImages: ImageContent[] = [];
 
   for (const msg of messages) {
     if (!msg || typeof msg !== "object") {
@@ -146,6 +185,11 @@ function buildAgentPrompt(messagesUnknown: unknown): {
     const normalizedRole = role === "function" ? "tool" : role;
     if (normalizedRole !== "user" && normalizedRole !== "assistant" && normalizedRole !== "tool") {
       continue;
+    }
+
+    if (normalizedRole === "user") {
+      const images = extractImageContent(msg.content);
+      allImages.push(...images);
     }
 
     const name = typeof msg.name === "string" ? msg.name.trim() : "";
@@ -169,6 +213,7 @@ function buildAgentPrompt(messagesUnknown: unknown): {
   return {
     message,
     extraSystemPrompt: systemParts.length > 0 ? systemParts.join("\n\n") : undefined,
+    images: allImages.length > 0 ? allImages : undefined,
   };
 }
 
@@ -375,5 +420,51 @@ export async function handleOpenAiHttpRequest(
     }
   })();
 
+  return true;
+}
+
+type OpenAiModelsOptions = {
+  auth: ResolvedGatewayAuth;
+  trustedProxies?: string[];
+  allowRealIpFallback?: boolean;
+  rateLimiter?: AuthRateLimiter;
+};
+
+export async function handleOpenAiModelsRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: OpenAiModelsOptions,
+): Promise<boolean> {
+  const url = new URL(req.url ?? "/", `http://${req.headers.host || "localhost"}`);
+  if (url.pathname !== "/v1/models") {
+    return false;
+  }
+
+  if (req.method !== "GET") {
+    sendJson(res, 405, {
+      error: { message: "Method Not Allowed", type: "invalid_request_error" },
+    });
+    return true;
+  }
+
+  const authorized = await authorizeGatewayBearerRequestOrReply({
+    req,
+    res,
+    auth: opts.auth,
+    trustedProxies: opts.trustedProxies,
+    allowRealIpFallback: opts.allowRealIpFallback,
+    rateLimiter: opts.rateLimiter,
+  });
+  if (!authorized) {
+    return true;
+  }
+
+  sendJson(res, 200, {
+    object: "list",
+    data: [
+      { id: "openclaw", object: "model", created: 1700000000, owned_by: "openclaw" },
+      { id: "openclaw:main", object: "model", created: 1700000000, owned_by: "openclaw" },
+    ],
+  });
   return true;
 }
