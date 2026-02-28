@@ -235,4 +235,28 @@ describe("navigateFsUp", () => {
 
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("handles Windows-style paths correctly", async () => {
+    const result: FsListResult = { path: "C:\\Users\\alice", entries: [] };
+    const request = vi.fn(async () => result);
+    const state = createState(request, { fsPath: "C:\\Users\\alice\\proj" });
+
+    navigateFsUp(state);
+
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith("fs.list", { path: "C:\\Users\\alice" });
+    });
+  });
+
+  it("navigates to Windows drive root when one level deep", async () => {
+    const result: FsListResult = { path: "C:\\", entries: [] };
+    const request = vi.fn(async () => result);
+    const state = createState(request, { fsPath: "C:\\Users" });
+
+    navigateFsUp(state);
+
+    await vi.waitFor(() => {
+      expect(request).toHaveBeenCalledWith("fs.list", { path: "C:\\" });
+    });
+  });
 });

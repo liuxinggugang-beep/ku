@@ -313,7 +313,12 @@ export const shellHandlers: GatewayRequestHandlers = {
           { exitCode: ev.exitCode, signal: ev.signal },
           connIdSet,
         );
-        ptySessions.delete(connId);
+        // Only delete if this PTY is still the mapped session (avoids removing
+        // a replacement session when the old PTY exits asynchronously).
+        const current = ptySessions.get(connId);
+        if (current && current.pty === pty) {
+          ptySessions.delete(connId);
+        }
       });
 
       respond(true, { pid: pty.pid, cols, rows, shell }, undefined);

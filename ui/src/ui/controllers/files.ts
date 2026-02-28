@@ -77,10 +77,22 @@ export async function readFsFile(state: FilesState, filePath: string): Promise<v
 }
 
 export function navigateFsUp(state: FilesState): void {
-  const parts = state.fsPath.split("/").filter(Boolean);
+  // Handle both POSIX (/) and Windows (\) separators so navigation
+  // works when the gateway runs on Windows.
+  const isWindows = /^[A-Za-z]:/.test(state.fsPath);
+  const parts = state.fsPath.split(/[\\/]/).filter(Boolean);
   if (parts.length > 0) {
     parts.pop();
-    const parent = parts.length === 0 ? "/" : `/${parts.join("/")}`;
+    let parent: string;
+    if (parts.length === 0) {
+      parent = isWindows ? state.fsPath.slice(0, 3) : "/";
+    } else if (isWindows) {
+      // Ensure drive root keeps trailing backslash (e.g. "C:\")
+      parent =
+        parts.length === 1 && /^[A-Za-z]:$/.test(parts[0]) ? `${parts[0]}\\` : parts.join("\\");
+    } else {
+      parent = `/${parts.join("/")}`;
+    }
     void loadFsDirectory(state, parent);
   }
 }

@@ -360,6 +360,118 @@ describe("pty.spawn", () => {
     const payload = expectSuccess(respond);
     expect(payload.pid).toBe(200);
   });
+
+  it("does not remove replacement session when old PTY exits asynchronously", async () => {
+    const firstPty = {
+      pid: 100,
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      onData: vi.fn(),
+      onExit: vi.fn(),
+    };
+    const secondPty = {
+      pid: 200,
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      onData: vi.fn(),
+      onExit: vi.fn(),
+    };
+    mockSpawn.mockReturnValueOnce(firstPty).mockReturnValueOnce(secondPty);
+
+    // Spawn first session
+    const { promise: p1 } = invokeHandler("pty.spawn", {}, { connId: "conn-race" });
+    await p1;
+
+    // Spawn replacement session (kills the first)
+    const { promise: p2 } = invokeHandler("pty.spawn", {}, { connId: "conn-race" });
+    await p2;
+
+    // Simulate the OLD PTY firing onExit asynchronously after replacement
+    const onExitCb = firstPty.onExit.mock.calls[0][0];
+    onExitCb({ exitCode: 0 });
+
+    // The replacement session should still be reachable via pty.input
+    const { respond, promise: p3 } = invokeHandler(
+      "pty.input",
+      { data: "test\n" },
+      { connId: "conn-race" },
+    );
+    await p3;
+
+    // Should succeed (replacement session still alive)
+    expectSuccess(respond);
+    expect(secondPty.write).toHaveBeenCalledWith("test\n");
+  });
+
+  it("rejects the 9th concurrent session from different connections", async () => {
+    // Spawn 8 sessions across different connIds
+    for (let i = 0; i < 8; i++) {
+      const pty = {
+        pid: i,
+        write: vi.fn(),
+        resize: vi.fn(),
+        kill: vi.fn(),
+        onData: vi.fn(),
+        onExit: vi.fn(),
+      };
+      mockSpawn.mockReturnValueOnce(pty);
+      const { promise } = invokeHandler("pty.spawn", {}, { connId: `conn-limit-${i}` });
+      await promise;
+    }
+
+    // The 9th session from a new connId should be rejected
+    const { respond, promise } = invokeHandler("pty.spawn", {}, { connId: "conn-limit-overflow" });
+    await promise;
+
+    expectError(respond, ErrorCodes.INVALID_REQUEST, "too many PTY sessions");
+  });
+
+  it("allows re-spawn for an existing connId even at the session limit", async () => {
+    // Spawn 8 sessions
+    for (let i = 0; i < 8; i++) {
+      const pty = {
+        pid: i,
+        write: vi.fn(),
+        resize: vi.fn(),
+        kill: vi.fn(),
+        onData: vi.fn(),
+        onExit: vi.fn(),
+      };
+      mockSpawn.mockReturnValueOnce(pty);
+      const { promise } = invokeHandler("pty.spawn", {}, { connId: `conn-relimit-${i}` });
+      await promise;
+    }
+
+    // Re-spawn for an existing connId should succeed (replaces, not adds)
+    const replacePty = {
+      pid: 999,
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      onData: vi.fn(),
+      onExit: vi.fn(),
+    };
+    mockSpawn.mockReturnValueOnce(replacePty);
+    const { respond, promise } = invokeHandler("pty.spawn", {}, { connId: "conn-relimit-0" });
+    await promise;
+
+    const payload = expectSuccess(respond);
+    expect(payload.pid).toBe(999);
+  });
+
+  it("returns error when node-pty is unavailable", async () => {
+    // Override the mock to simulate import failure
+    mockSpawn.mockImplementationOnce(() => {
+      throw new Error("node-pty spawn not available");
+    });
+
+    const { respond, promise } = invokeHandler("pty.spawn", {}, { connId: "conn-no-pty" });
+    await promise;
+
+    expectError(respond, ErrorCodes.UNAVAILABLE, "spawn failed");
+  });
 });
 
 describe("pty.input", () => {
