@@ -96,14 +96,24 @@ async function readPayload(lockPath: string): Promise<LockPayload | null> {
 
 async function isStaleLock(lockPath: string, ttlMs: number): Promise<boolean> {
   const payload = await readPayload(lockPath);
-  if (payload?.pid && !isPidAlive(payload.pid)) {
-    return true;
-  }
-  if (payload && isTimestampExpired(payload.expiresAt)) {
-    return true;
-  }
-  if (payload && !Number.isFinite(Date.parse(payload.createdAt))) {
-    return true;
+  if (payload) {
+    if (!Number.isFinite(Date.parse(payload.createdAt))) {
+      return true;
+    }
+
+    if (payload.pid && isPidAlive(payload.pid)) {
+      // A live owner must not lose the lock just because ttl/expiresAt elapsed.
+      // Without lease renewal, expiring live-owner locks can be reclaimed mid-critical-section.
+      return false;
+    }
+
+    if (payload.pid && !isPidAlive(payload.pid)) {
+      return true;
+    }
+
+    if (isTimestampExpired(payload.expiresAt)) {
+      return true;
+    }
   }
 
   try {

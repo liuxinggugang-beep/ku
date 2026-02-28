@@ -46,6 +46,30 @@ describe("workspace lock manager", () => {
     ).rejects.toThrow(/workspace lock timeout/);
   });
 
+  it("does not reclaim an expired lock owned by a live process", async () => {
+    const dir = await makeCaseDir();
+    const target = path.join(dir, "state.json");
+    const lockPath = `${target}.lock`;
+
+    const expiredButLivePayload = {
+      pid: process.pid,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() - 1_000).toISOString(),
+      targetPath: target,
+      kind: "file",
+    };
+    await fs.writeFile(lockPath, JSON.stringify(expiredButLivePayload), "utf8");
+
+    await expect(
+      acquireWorkspaceLock(target, {
+        kind: "file",
+        timeoutMs: 25,
+        pollIntervalMs: 5,
+        ttlMs: 5_000,
+      }),
+    ).rejects.toThrow(/workspace lock timeout/);
+  });
+
   it("reclaims stale lock for directory targets", async () => {
     const dir = await makeCaseDir();
     const workspaceDir = path.join(dir, "workspace");

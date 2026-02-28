@@ -436,6 +436,7 @@ export function createOpenClawCodingTools(options?: {
                     root: sandboxRoot,
                     bridge: sandboxFsBridge!,
                     mutationLockingEnabled,
+                    containerWorkdir: sandbox.containerWorkdir,
                   }),
                   sandboxRoot,
                   {
@@ -446,6 +447,7 @@ export function createOpenClawCodingTools(options?: {
                   root: sandboxRoot,
                   bridge: sandboxFsBridge!,
                   mutationLockingEnabled,
+                  containerWorkdir: sandbox.containerWorkdir,
                 }),
             workspaceOnly
               ? wrapToolWorkspaceRootGuardWithOptions(
@@ -453,6 +455,7 @@ export function createOpenClawCodingTools(options?: {
                     root: sandboxRoot,
                     bridge: sandboxFsBridge!,
                     mutationLockingEnabled,
+                    containerWorkdir: sandbox.containerWorkdir,
                   }),
                   sandboxRoot,
                   {
@@ -463,6 +466,7 @@ export function createOpenClawCodingTools(options?: {
                   root: sandboxRoot,
                   bridge: sandboxFsBridge!,
                   mutationLockingEnabled,
+                  containerWorkdir: sandbox.containerWorkdir,
                 }),
           ]
         : []

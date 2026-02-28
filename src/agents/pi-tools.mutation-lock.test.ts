@@ -71,6 +71,44 @@ describe("wrapToolMutationLock", () => {
     expect(events).toEqual(["start:one", "end:one", "start:two", "end:two"]);
   });
 
+  it("canonicalizes container/host path aliases to the same lock key", async () => {
+    const firstGate = deferred();
+    const events: string[] = [];
+
+    const base: AnyAgentTool = {
+      name: "write",
+      label: "write",
+      description: "test write",
+      parameters: {},
+      execute: async (_toolCallId, params) => {
+        const record = params as Record<string, unknown>;
+        const content = typeof record.content === "string" ? record.content : "";
+        events.push(`start:${content}`);
+        if (content === "one") {
+          await firstGate.promise;
+        }
+        events.push(`end:${content}`);
+        return textResult(content);
+      },
+    };
+
+    const wrapped = wrapToolMutationLock(base, process.cwd(), {
+      containerWorkdir: "/workspace",
+    });
+
+    const p1 = wrapped.execute("call-1", { path: "a.txt", content: "one" });
+    const p2 = wrapped.execute("call-2", { path: "/workspace/a.txt", content: "two" });
+
+    await waitUntil(() => {
+      expect(events).toEqual(["start:one"]);
+    });
+
+    firstGate.resolve();
+    await Promise.all([p1, p2]);
+
+    expect(events).toEqual(["start:one", "end:one", "start:two", "end:two"]);
+  });
+
   it("allows different paths to run concurrently", async () => {
     const firstStarted = deferred();
     const releaseBoth = deferred();
