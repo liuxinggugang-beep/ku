@@ -4,6 +4,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { loadConfig } from "../config/config.js";
 import { type AgentEventPayload, getAgentRunContext } from "../infra/agent-events.js";
 import { resolveHeartbeatVisibility } from "../infra/heartbeat-visibility.js";
+import { MEDIA_IMAGE_LINE_RE } from "../media/parse.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import { loadSessionEntry } from "./session-utils.js";
 import { formatForLog } from "./ws-log.js";
@@ -405,12 +406,29 @@ export function createAgentEventHandler({
     const last = agentRunSeq.get(evt.runId) ?? 0;
     const isToolEvent = evt.stream === "tool";
     const toolVerbose = isToolEvent ? resolveToolVerboseLevel(evt.runId, sessionKey) : "off";
-    // Build tool payload: strip result/partialResult unless verbose=full
+    // Build tool payload: strip result/partialResult unless verbose=full,
+    // but preserve result when it contains MEDIA: image paths so the TUI
+    // can render inline images even when verbose is "off".
     const toolPayload =
       isToolEvent && toolVerbose !== "full"
         ? (() => {
             const data = evt.data ? { ...evt.data } : {};
-            delete data.result;
+            const hasMedia =
+              data.result &&
+              typeof data.result === "object" &&
+              Array.isArray((data.result as { content?: unknown[] }).content) &&
+              (
+                data.result as { content: { type?: string; text?: string; data?: string }[] }
+              ).content.some(
+                (b) =>
+                  (b.type === "text" &&
+                    typeof b.text === "string" &&
+                    MEDIA_IMAGE_LINE_RE.test(b.text)) ||
+                  (b.type === "image" && typeof b.data === "string"),
+              );
+            if (!hasMedia) {
+              delete data.result;
+            }
             delete data.partialResult;
             return sessionKey
               ? { ...eventForClients, sessionKey, data }
