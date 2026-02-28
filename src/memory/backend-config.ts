@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -13,6 +15,19 @@ import type {
 } from "../config/types.memory.js";
 import { resolveUserPath } from "../utils.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
+
+const execFileAsync = promisify(execFile);
+
+// Cache for QMD binary availability checks to avoid repeated subprocess calls
+// Uses TTL to allow recovery after QMD is installed or PATH is fixed
+const QMD_AVAILABILITY_CACHE = new Map<
+  string,
+  | { available: true; path: string; timestamp: number }
+  | { available: false; error: string; timestamp: number }
+>();
+
+// Cache TTL: 5 minutes for "not found" results to allow recovery
+const QMD_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export type ResolvedMemoryBackendConfig = {
   backend: MemoryBackend;
@@ -351,4 +366,96 @@ export function resolveMemoryBackendConfig(params: {
     citations,
     qmd: resolved,
   };
+}
+
+/**
+ * Check if the QMD binary is available on the system PATH.
+ * Returns the resolved command path if available, null otherwise.
+ * Results are cached to avoid repeated subprocess calls.
+ * Transient failures (timeouts) are not cached to allow retry.
+ * "Not found" results are cached with TTL to allow recovery after installation.
+ */
+export async function checkQmdBinaryAvailable(
+  command = "qmd",
+  timeoutMs = 5000,
+): Promise<
+  { available: true; path: string } | { available: false; error: string; transient?: boolean }
+> {
+  const cacheKey = `${command}:${timeoutMs}`;
+  const now = Date.now();
+
+  // Check cache first, with TTL validation
+  const cached = QMD_AVAILABILITY_CACHE.get(cacheKey);
+  if (cached) {
+    const age = now - cached.timestamp;
+    // Cache hit: return if fresh (success is cached indefinitely, failures have TTL)
+    if (cached.available || age < QMD_CACHE_TTL_MS) {
+      return cached;
+    }
+    // Cache expired for failure - remove and re-check
+    QMD_AVAILABILITY_CACHE.delete(cacheKey);
+  }
+
+  // Use the command as-is without forcing .cmd suffix on Windows
+  // This allows both .cmd wrappers and native .exe binaries to work
+  const resolvedCommand = command;
+
+  try {
+    // Try to run `qmd --version` to verify the binary works
+    await execFileAsync(resolvedCommand, ["--version"], {
+      timeout: timeoutMs,
+      encoding: "utf8",
+    });
+    const result = { available: true as const, path: resolvedCommand, timestamp: now };
+    QMD_AVAILABILITY_CACHE.set(cacheKey, result);
+    return result;
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    const errorLower = error.toLowerCase();
+
+    // Check for transient errors (timeouts) - these should NOT be cached
+    const transientPatterns = ["timeout", "etimedout", "econnreset", "eai_again"];
+    const isTransient = transientPatterns.some((pattern) => errorLower.includes(pattern));
+    if (isTransient) {
+      return {
+        available: false as const,
+        error: `QMD binary check timed out: ${error}. Please try again.`,
+        transient: true,
+      };
+    }
+
+    // Check for various "not found" error patterns across platforms
+    const notFoundPatterns = [
+      "enoent",
+      "not found",
+      "cannot find",
+      "einval", // Windows spawn EINVAL for non-existent executables
+      "spawn",
+      "not recognized", // Windows "not recognized as an internal or external command"
+      "不是内部或外部命令", // Chinese Windows "not recognized" message
+    ];
+    const isNotFound = notFoundPatterns.some((pattern) =>
+      errorLower.includes(pattern.toLowerCase()),
+    );
+    // Also check if the command name appears in the error (common for "not found" errors)
+    const isCommandMentioned = error.includes(command);
+    if (isNotFound || (isCommandMentioned && errorLower.includes("fail"))) {
+      const result = {
+        available: false as const,
+        error: `QMD binary "${command}" not found on PATH. Please install QMD or check your configuration.`,
+        timestamp: now,
+      };
+      QMD_AVAILABILITY_CACHE.set(cacheKey, result);
+      return result;
+    }
+
+    // Other failures (e.g., returned non-zero) - cache as unavailable with TTL
+    const result = {
+      available: false as const,
+      error: `QMD binary check failed: ${error}`,
+      timestamp: now,
+    };
+    QMD_AVAILABILITY_CACHE.set(cacheKey, result);
+    return result;
+  }
 }

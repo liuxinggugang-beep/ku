@@ -150,7 +150,14 @@ export function formatSkillInfo(
   }
 
   if (opts.json) {
-    return JSON.stringify(skill, null, 2);
+    // Strip ANSI escape codes from emoji to ensure valid JSON output
+    // eslint-disable-next-line no-control-regex
+    const ansiRegex = /\u001b\[[0-9;]*m/g;
+    const cleanSkill = {
+      ...skill,
+      emoji: skill.emoji?.replace(ansiRegex, ""),
+    };
+    return JSON.stringify(cleanSkill, null, 2);
   }
 
   const lines: string[] = [];
