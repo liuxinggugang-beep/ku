@@ -96,6 +96,7 @@ vi.mock("./common.js", async () => {
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "../../browser/constants.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { BrowserToolSchema } from "./browser-tool.schema.js";
+import { ToolInputError } from "./common.js";
 
 function mockSingleBrowserProxyNode() {
   nodesUtilsMocks.listNodes.mockResolvedValue([
@@ -317,7 +318,11 @@ describe("browser tool url params", () => {
         action: "open",
         target: "sandbox",
       }),
-    ).rejects.toThrow("url or targetUrl required");
+    ).rejects.toMatchObject({
+      message: "url or targetUrl required",
+      name: "ToolInputError",
+      status: 400,
+    } satisfies Partial<ToolInputError>);
   });
 });
 

@@ -27,7 +27,13 @@ import { applyBrowserProxyPaths, persistBrowserProxyFiles } from "../../browser/
 import { loadConfig } from "../../config/config.js";
 import { wrapExternalContent } from "../../security/external-content.js";
 import { BrowserToolSchema } from "./browser-tool.schema.js";
-import { type AnyAgentTool, imageResultFromFile, jsonResult, readStringParam } from "./common.js";
+import {
+  type AnyAgentTool,
+  imageResultFromFile,
+  jsonResult,
+  readStringParam,
+  ToolInputError,
+} from "./common.js";
 import { callGatewayTool } from "./gateway.js";
 import {
   listNodes,
@@ -90,7 +96,7 @@ function readBrowserUrlParam(params: Record<string, unknown>) {
   if (targetUrl || url) {
     return targetUrl || url;
   }
-  throw new Error("url or targetUrl required");
+  throw new ToolInputError("url or targetUrl required");
 }
 
 type BrowserProxyFile = {
