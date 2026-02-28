@@ -292,4 +292,20 @@ describe("runUpdate", () => {
       sessionKey: "agent:main:whatsapp:dm:+15555550123",
     });
   });
+
+  it("clears stale updateAvailable after successful update.run", async () => {
+    const request = vi.fn().mockResolvedValue({});
+    const state = createState();
+    state.connected = true;
+    state.client = { request } as unknown as ConfigState["client"];
+    state.updateAvailable = {
+      currentVersion: "2026.2.23",
+      latestVersion: "2026.2.26",
+      channel: "latest",
+    };
+
+    await runUpdate(state);
+
+    expect(state.updateAvailable).toBeNull();
+  });
 });

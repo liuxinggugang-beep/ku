@@ -1,5 +1,10 @@
 import type { GatewayBrowserClient } from "../gateway.ts";
-import type { ConfigSchemaResponse, ConfigSnapshot, ConfigUiHints } from "../types.ts";
+import type {
+  ConfigSchemaResponse,
+  ConfigSnapshot,
+  ConfigUiHints,
+  UpdateAvailable,
+} from "../types.ts";
 import type { JsonSchema } from "../views/config-form.shared.ts";
 import { coerceFormValues } from "./config/form-coerce.ts";
 import {
@@ -21,6 +26,7 @@ export type ConfigState = {
   configSaving: boolean;
   configApplying: boolean;
   updateRunning: boolean;
+  updateAvailable?: UpdateAvailable | null;
   configSnapshot: ConfigSnapshot | null;
   configSchema: unknown;
   configSchemaVersion: string | null;
@@ -187,6 +193,11 @@ export async function runUpdate(state: ConfigState) {
     await state.client.request("update.run", {
       sessionKey: state.applySessionKey,
     });
+    // The gateway may need a restart to publish a fresh update snapshot.
+    // Optimistically clear stale "update available" UI once update.run succeeds.
+    if ("updateAvailable" in state) {
+      state.updateAvailable = null;
+    }
   } catch (err) {
     state.lastError = String(err);
   } finally {
