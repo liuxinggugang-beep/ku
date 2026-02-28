@@ -518,7 +518,7 @@ export function createOpenClawCodingTools(options?: {
                   }
                 }
               }
-              const queueKey = `file:${lockTargets[idx]}`;
+              const queueKey = lockTargets[idx];
               return await enqueueMutationLockQueue(queueKey, async () => runWithQueues(idx + 1));
             };
 
