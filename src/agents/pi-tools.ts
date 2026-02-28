@@ -510,7 +510,7 @@ export function createOpenClawCodingTools(options?: {
                   }
                   refreshTimer = setInterval(() => {
                     for (const lock of locks) {
-                      void lock.refresh();
+                      void lock.refresh().catch(() => undefined);
                     }
                   }, 10_000);
                   refreshTimer.unref?.();

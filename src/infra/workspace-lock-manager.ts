@@ -225,6 +225,15 @@ async function refreshLock(mapKey: string, ttlMs: number): Promise<void> {
   try {
     await lockHandle.truncate(0);
     await lockHandle.writeFile(JSON.stringify(refreshed), "utf8");
+  } catch {
+    const currentHeld = HELD_WORKSPACE_LOCKS.get(mapKey);
+    if (
+      currentHeld &&
+      currentHeld.ownerId === held.ownerId &&
+      currentHeld.lockPath === held.lockPath
+    ) {
+      await fs.rm(held.lockPath, { force: true }).catch(() => undefined);
+    }
   } finally {
     await lockHandle.close().catch(() => undefined);
   }
@@ -335,7 +344,7 @@ export async function withWorkspaceLock<T>(
   const refreshEveryMs = Math.max(1_000, Math.floor(ttlMs / 3));
   const lock = await acquireWorkspaceLock(targetPath, options);
   const timer = setInterval(() => {
-    void lock.refresh();
+    void lock.refresh().catch(() => undefined);
   }, refreshEveryMs);
   timer.unref?.();
   try {
