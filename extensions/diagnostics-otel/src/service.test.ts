@@ -327,13 +327,14 @@ describe("diagnostics-otel service", () => {
 
   test("redacts sensitive data from log attributes before export", async () => {
     const emitCall = await emitAndCaptureLog({
-      0: '{"token":"ghp_abcdefghijklmnopqrstuvwxyz123456"}',
+      // Use a token-like string that won't be detected as a real GitHub PAT by scanners.
+      0: '{"token":"ghp_example_TOKEN_SHOULD_BE_REDACTED"}',
       1: "auth configured",
       _meta: { logLevelName: "DEBUG", date: new Date() },
     });
 
     const tokenAttr = emitCall?.attributes?.["openclaw.token"];
-    expect(tokenAttr).not.toBe("ghp_abcdefghijklmnopqrstuvwxyz123456");
+    expect(tokenAttr).not.toBe("ghp_example_TOKEN_SHOULD_BE_REDACTED");
     if (typeof tokenAttr === "string") {
       expect(tokenAttr).toContain("…");
     }
@@ -347,7 +348,7 @@ describe("diagnostics-otel service", () => {
     emitDiagnosticEvent({
       type: "session.state",
       state: "waiting",
-      reason: "token=ghp_abcdefghijklmnopqrstuvwxyz123456",
+      reason: "token=ghp_example_TOKEN_SHOULD_BE_REDACTED",
     });
 
     const sessionCounter = telemetryState.counters.get("openclaw.session.state");
@@ -360,7 +361,7 @@ describe("diagnostics-otel service", () => {
     const attrs = sessionCounter?.add.mock.calls[0]?.[1] as Record<string, unknown> | undefined;
     expect(typeof attrs?.["openclaw.reason"]).toBe("string");
     expect(String(attrs?.["openclaw.reason"])).not.toContain(
-      "ghp_abcdefghijklmnopqrstuvwxyz123456",
+      "ghp_example_TOKEN_SHOULD_BE_REDACTED",
     );
     await service.stop?.(ctx);
   });
