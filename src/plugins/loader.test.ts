@@ -727,6 +727,67 @@ describe("loadOpenClawPlugins", () => {
     expect(registry.diagnostics.some((entry) => entry.message.includes("escapes"))).toBe(true);
   });
 
+  it("warns about stale plugins.entries keys that have no matching discovered plugin", () => {
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = "/nonexistent/bundled/plugins";
+    const plugin = writePlugin({
+      id: "real-plugin",
+      body: `export default { id: "real-plugin", register() {} };`,
+    });
+
+    const warnings: string[] = [];
+    const registry = loadOpenClawPlugins({
+      cache: false,
+      logger: {
+        info: () => {},
+        warn: (msg) => warnings.push(msg),
+        error: () => {},
+      },
+      config: {
+        plugins: {
+          load: { paths: [plugin.file] },
+          allow: ["real-plugin"],
+          entries: {
+            "real-plugin": { enabled: true },
+            "stale-removed-plugin": { enabled: true },
+            "another-ghost": {},
+          },
+        },
+      },
+    });
+
+    // The real plugin should be loaded.
+    const real = registry.plugins.find((entry) => entry.id === "real-plugin");
+    expect(real?.status).toBe("loaded");
+
+    // Stale entries should produce warnings.
+    expect(
+      warnings.some(
+        (msg) => msg.includes("stale-removed-plugin") && msg.includes("plugins.entries"),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((msg) => msg.includes("another-ghost") && msg.includes("plugins.entries")),
+    ).toBe(true);
+
+    // Diagnostics should also contain the warnings.
+    expect(
+      registry.diagnostics.some(
+        (d) =>
+          d.level === "warn" &&
+          d.pluginId === "stale-removed-plugin" &&
+          d.message.includes("no matching plugin found"),
+      ),
+    ).toBe(true);
+    expect(
+      registry.diagnostics.some(
+        (d) =>
+          d.level === "warn" &&
+          d.pluginId === "another-ghost" &&
+          d.message.includes("no matching plugin found"),
+      ),
+    ).toBe(true);
+  });
+
   it("prefers dist plugin-sdk alias when loader runs from dist", () => {
     const root = makeTempDir();
     const srcFile = path.join(root, "src", "plugin-sdk", "index.ts");
