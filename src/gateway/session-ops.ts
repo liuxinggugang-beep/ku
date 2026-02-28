@@ -176,7 +176,7 @@ export async function resetSessionByKey(params: {
         delete store[legacyKey];
       }
     }
-    const existing = store[primaryKey];
+    const existing = store[primaryKey] ?? entry;
     oldSessionId = existing?.sessionId;
     oldSessionFile = existing?.sessionFile;
     const now = Date.now();
