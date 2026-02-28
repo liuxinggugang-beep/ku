@@ -49,7 +49,10 @@ function normalizeSchemaNode(
 
   const nullable = Array.isArray(schema.type) && schema.type.includes("null");
   const type =
-    schemaType(schema) ?? (schema.properties || schema.additionalProperties ? "object" : undefined);
+    schemaType(schema) ?? 
+    (schema.properties || schema.additionalProperties ? "object" : undefined) ??
+    // Treat empty object {} as "object" type for UI rendering
+    (Object.keys(schema).length === 0 ? "object" : undefined);
   normalized.type = type ?? schema.type;
   normalized.nullable = nullable || schema.nullable;
 
@@ -86,8 +89,10 @@ function normalizeSchemaNode(
       if (!isAnySchema(schema.additionalProperties)) {
         const res = normalizeSchemaNode(schema.additionalProperties, [...path, "*"]);
         normalized.additionalProperties = res.schema ?? schema.additionalProperties;
-        if (res.unsupportedPaths.length > 0) {
-          unsupported.add(pathLabel);
+        // Propagate unsupported paths from additionalProperties to ensure
+        // users are directed to Raw mode when nested fields cannot be edited
+        for (const entry of res.unsupportedPaths) {
+          unsupported.add(entry);
         }
       }
     }
@@ -195,10 +200,17 @@ function normalizeUnion(
     literals.length === 0 &&
     remaining.every((entry) => entry.type && primitiveTypes.has(String(entry.type)))
   ) {
+    // Only primitive unions without literals are supported
+    // Mixed primitive-plus-literal unions (e.g., number | {const: "auto"}) are not supported
+    // because the UI renders them as number inputs and cannot surface literal options
     return {
       schema: {
         ...schema,
         nullable,
+        // Clear union fields to avoid contradictory schema
+        anyOf: undefined,
+        oneOf: undefined,
+        allOf: undefined,
       },
       unsupportedPaths: [],
     };
