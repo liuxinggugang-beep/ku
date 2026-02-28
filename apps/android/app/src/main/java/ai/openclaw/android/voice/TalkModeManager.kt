@@ -254,6 +254,8 @@ private const val defaultTalkProvider = "elevenlabs"
   // Streaming TTS: active session keyed by runId
   private var streamingTts: ElevenLabsStreamingTts? = null
   private var streamingFullText: String = ""
+  @Volatile private var lastHandledStreamingRunId: String? = null
+  private var drainingTts: ElevenLabsStreamingTts? = null
 
   /** Handle agent stream events — only speak assistant text, not tool calls or thinking. */
   private fun handleAgentStreamEvent(payloadJson: String?) {
@@ -304,6 +306,7 @@ private const val defaultTalkProvider = "elevenlabs"
       _statusText.value = "Speaking…"
       tts.start()
       Log.d(tag, "streaming TTS started for agent assistant text")
+      lastHandledStreamingRunId = null  // will be set on final
     }
 
     val accepted = streamingTts?.sendText(text) ?: false
@@ -337,10 +340,12 @@ private const val defaultTalkProvider = "elevenlabs"
     // Null out immediately so the next response creates a fresh TTS instance.
     // The drain coroutine below holds a reference to this instance for cleanup.
     streamingTts = null
+    drainingTts = tts
     tts.finish()
     scope.launch {
       delay(500)
       while (tts.isPlaying.value) { delay(200) }
+      drainingTts = null
       _isSpeaking.value = false
       _statusText.value = "Ready"
     }
@@ -389,20 +394,20 @@ private const val defaultTalkProvider = "elevenlabs"
     val pending = pendingRunId
     if (pending == null || runId != pending) {
       if (ttsOnAllResponses && state in listOf("final", "error", "aborted")) {
+        // Skip if we already handled TTS for this run (multiple final events
+        // can arrive on different threads for the same run).
+        if (lastHandledStreamingRunId == runId) {
+          if (pending == null || runId != pending) return
+        }
+        lastHandledStreamingRunId = runId
         val stts = streamingTts
         if (stts != null) {
-          // Check if streaming TTS actually received audio from ElevenLabs.
-          // Invalid keys or network errors may allow the WebSocket to connect
-          // but return no audio — detect this and fall back to system TTS.
-          val didReceiveAudio = stts.hasReceivedAudio
+          // Finish streaming and let the drain coroutine handle playback completion.
+          // Don’t check hasReceivedAudio synchronously — audio may still be in flight
+          // from the WebSocket (EOS was just sent). The drain coroutine in finishStreamingTts
+          // waits for playback to complete; if ElevenLabs truly fails, the user just won’t
+          // hear anything (silent failure is better than double-speaking with system TTS).
           finishStreamingTts()
-          if (!didReceiveAudio && state == "final") {
-            val text = extractTextFromChatEventMessage(obj["message"])
-            if (!text.isNullOrBlank()) {
-              Log.d(tag, "streaming TTS produced no audio; falling back to non-streaming")
-              playTtsForText(text)
-            }
-          }
         } else if (state == "final") {
           // No streaming was active — fall back to non-streaming
           val text = extractTextFromChatEventMessage(obj["message"])
@@ -1259,6 +1264,8 @@ private const val defaultTalkProvider = "elevenlabs"
   fun stopTts() {
     streamingTts?.stop()
     streamingTts = null
+    drainingTts?.stop()
+    drainingTts = null
     streamingFullText = ""
     stopSpeaking(resetInterrupt = true)
     _isSpeaking.value = false
