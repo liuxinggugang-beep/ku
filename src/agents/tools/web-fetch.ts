@@ -1,6 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import type { OpenClawConfig } from "../../config/config.js";
-import { SsrFBlockedError } from "../../infra/net/ssrf.js";
+import { isBlockedHostnameOrIp, SsrFBlockedError, type SsrFPolicy } from "../../infra/net/ssrf.js";
 import { logDebug } from "../../logger.js";
 import { wrapExternalContent, wrapWebContent } from "../../security/external-content.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
@@ -99,6 +99,74 @@ function resolveFetchReadabilityEnabled(fetch?: WebFetchConfig): boolean {
     return fetch.readability;
   }
   return true;
+}
+
+function normalizeStringList(raw?: string[]): string[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return undefined;
+  }
+  const values = raw.map((v) => v.trim()).filter((v): v is string => v.length > 0);
+  return values.length > 0 ? values : undefined;
+}
+
+/** Resolve ssrfPolicy from web fetch config, returning undefined when no policy options are set. */
+function resolveFetchSsrFPolicy(fetch?: WebFetchConfig): SsrFPolicy | undefined {
+  if (!fetch || typeof fetch !== "object") {
+    return undefined;
+  }
+  const raw = "ssrfPolicy" in fetch ? fetch.ssrfPolicy : undefined;
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  const ssrf = raw as Record<string, unknown>;
+  const allowPrivateNetwork =
+    ssrf.dangerouslyAllowPrivateNetwork === true || ssrf.allowPrivateNetwork === true;
+  const allowRfc2544BenchmarkRange = ssrf.allowRfc2544BenchmarkRange === true;
+  const allowedHostnames = normalizeStringList(ssrf.allowedHostnames as string[] | undefined);
+  const hostnameAllowlist = normalizeStringList(ssrf.hostnameAllowlist as string[] | undefined);
+
+  if (
+    !allowPrivateNetwork &&
+    !allowRfc2544BenchmarkRange &&
+    !allowedHostnames &&
+    !hostnameAllowlist
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(allowPrivateNetwork ? { dangerouslyAllowPrivateNetwork: true } : {}),
+    ...(allowRfc2544BenchmarkRange ? { allowRfc2544BenchmarkRange: true } : {}),
+    ...(allowedHostnames ? { allowedHostnames } : {}),
+    ...(hostnameAllowlist ? { hostnameAllowlist } : {}),
+  };
+}
+
+/**
+ * Returns true when the URL's hostname would be blocked by default SSRF checks
+ * (i.e. it's a private/internal address) but is only reachable because `ssrfPolicy`
+ * relaxes the restrictions.  In that case we must NOT forward the URL to external
+ * services like Firecrawl, since doing so would leak internal hostnames/paths.
+ */
+function isPrivateNetworkUrl(url: string, policy?: SsrFPolicy): boolean {
+  if (!policy) {
+    return false;
+  }
+  const hasRelaxedPolicy =
+    policy.dangerouslyAllowPrivateNetwork === true ||
+    policy.allowPrivateNetwork === true ||
+    policy.allowRfc2544BenchmarkRange === true ||
+    (Array.isArray(policy.allowedHostnames) && policy.allowedHostnames.length > 0);
+  if (!hasRelaxedPolicy) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    // Check whether the hostname would be blocked under the *default* (no-policy) SSRF rules.
+    return isBlockedHostnameOrIp(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function resolveFetchMaxCharsCap(fetch?: WebFetchConfig): number {
@@ -446,6 +514,7 @@ type WebFetchRuntimeParams = FirecrawlRuntimeParams & {
   cacheTtlMs: number;
   userAgent: string;
   readabilityEnabled: boolean;
+  ssrfPolicy?: SsrFPolicy;
 };
 
 function toFirecrawlContentParams(
@@ -476,6 +545,10 @@ async function maybeFetchFirecrawlWebFetchPayload(
     tookMs: number;
   },
 ): Promise<Record<string, unknown> | null> {
+  // Skip Firecrawl for private-network targets to avoid leaking internal URLs to third parties.
+  if (isPrivateNetworkUrl(params.urlToFetch, params.ssrfPolicy)) {
+    return null;
+  }
   const firecrawlParams = toFirecrawlContentParams({
     ...params,
     url: params.urlToFetch,
@@ -499,9 +572,34 @@ async function maybeFetchFirecrawlWebFetchPayload(
   return payload;
 }
 
+/** Stable, compact cache key fragment for the SSRF policy (empty string when no policy). */
+function ssrfPolicyCacheFragment(policy?: SsrFPolicy): string {
+  if (!policy) {
+    return "";
+  }
+  const parts: string[] = [];
+  if (policy.dangerouslyAllowPrivateNetwork) {
+    parts.push("priv");
+  }
+  if (policy.allowPrivateNetwork) {
+    parts.push("apriv");
+  }
+  if (policy.allowRfc2544BenchmarkRange) {
+    parts.push("rfc2544");
+  }
+  if (policy.allowedHostnames?.length) {
+    parts.push(`ah:${policy.allowedHostnames.toSorted().join(",")}`);
+  }
+  if (policy.hostnameAllowlist?.length) {
+    parts.push(`ha:${policy.hostnameAllowlist.toSorted().join(",")}`);
+  }
+  return parts.length > 0 ? parts.join("|") : "";
+}
+
 async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string, unknown>> {
+  const policyFragment = ssrfPolicyCacheFragment(params.ssrfPolicy);
   const cacheKey = normalizeCacheKey(
-    `fetch:${params.url}:${params.extractMode}:${params.maxChars}`,
+    `fetch:${params.url}:${params.extractMode}:${params.maxChars}${policyFragment ? `:${policyFragment}` : ""}`,
   );
   const cached = readCache(FETCH_CACHE, cacheKey);
   if (cached) {
@@ -527,6 +625,7 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
       url: params.url,
       maxRedirects: params.maxRedirects,
       timeoutSeconds: params.timeoutSeconds,
+      policy: params.ssrfPolicy,
       init: {
         headers: {
           Accept: "text/markdown, text/html;q=0.9, */*;q=0.1",
@@ -678,8 +777,16 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
 }
 
 async function tryFirecrawlFallback(
-  params: FirecrawlRuntimeParams & { url: string; extractMode: ExtractMode },
+  params: FirecrawlRuntimeParams & {
+    url: string;
+    extractMode: ExtractMode;
+    ssrfPolicy?: SsrFPolicy;
+  },
 ): Promise<{ text: string; title?: string } | null> {
+  // Skip Firecrawl for private-network targets to avoid leaking internal URLs to third parties.
+  if (isPrivateNetworkUrl(params.url, params.ssrfPolicy)) {
+    return null;
+  }
   const firecrawlParams = toFirecrawlContentParams(params);
   if (!firecrawlParams) {
     return null;
@@ -718,6 +825,7 @@ export function createWebFetchTool(options?: {
     return null;
   }
   const readabilityEnabled = resolveFetchReadabilityEnabled(fetch);
+  const ssrfPolicy = resolveFetchSsrFPolicy(fetch);
   const firecrawl = resolveFirecrawlConfig(fetch);
   const firecrawlApiKey = resolveFirecrawlApiKey(firecrawl);
   const firecrawlEnabled = resolveFirecrawlEnabled({ firecrawl, apiKey: firecrawlApiKey });
@@ -758,6 +866,7 @@ export function createWebFetchTool(options?: {
         cacheTtlMs: resolveCacheTtlMs(fetch?.cacheTtlMinutes, DEFAULT_CACHE_TTL_MINUTES),
         userAgent,
         readabilityEnabled,
+        ssrfPolicy,
         firecrawlEnabled,
         firecrawlApiKey,
         firecrawlBaseUrl,
