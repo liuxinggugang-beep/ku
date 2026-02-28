@@ -1,8 +1,9 @@
+import path from "node:path";
 import { codingTools, createReadTool, readTool } from "@mariozechner/pi-coding-agent";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ToolLoopDetectionConfig } from "../config/types.tools.js";
 import { resolveMergedSafeBinProfileFixtures } from "../infra/exec-safe-bin-runtime-policy.js";
-import { withWorkspaceLock } from "../infra/workspace-lock-manager.js";
+import { acquireWorkspaceLock } from "../infra/workspace-lock-manager.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tools.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -35,6 +36,7 @@ import {
   createSandboxedEditTool,
   createSandboxedReadTool,
   createSandboxedWriteTool,
+  enqueueMutationLockQueue,
   normalizeToolParams,
   patchToolSchemaForClaudeCompatibility,
   wrapToolWorkspaceRootGuard,
@@ -68,23 +70,39 @@ const TOOL_DENY_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>>
   voice: ["tts"],
 };
 
-const APPLY_PATCH_MUTATION_QUEUE = new Map<string, Promise<unknown>>();
-
-async function enqueueApplyPatchMutation<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
-  const prior = APPLY_PATCH_MUTATION_QUEUE.get(queueKey) ?? Promise.resolve();
-  const run = prior.then(task, task);
-  const tracked = run.finally(() => {
-    if (APPLY_PATCH_MUTATION_QUEUE.get(queueKey) === tracked) {
-      APPLY_PATCH_MUTATION_QUEUE.delete(queueKey);
-    }
-  });
-  APPLY_PATCH_MUTATION_QUEUE.set(queueKey, tracked);
-  return run;
-}
-
 function normalizeMessageProvider(messageProvider?: string): string | undefined {
   const normalized = messageProvider?.trim().toLowerCase();
   return normalized && normalized.length > 0 ? normalized : undefined;
+}
+
+function extractApplyPatchTargets(params: unknown): string[] {
+  if (!params || typeof params !== "object") {
+    return [];
+  }
+  const patch = (params as { patch?: unknown }).patch;
+  if (typeof patch !== "string" || !patch.trim()) {
+    return [];
+  }
+
+  const targets = new Set<string>();
+  for (const rawLine of patch.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    let match =
+      line.match(/^\*\*\* (?:Add|Update|Delete) File:\s+(.+)$/) ??
+      line.match(/^diff --git a\/(.+?)\s+b\/.+$/) ??
+      line.match(/^---\s+a\/(.+)$/) ??
+      line.match(/^\+\+\+\s+b\/(.+)$/);
+    if (!match) {
+      continue;
+    }
+    const candidate = match[1]?.trim();
+    if (!candidate || candidate === "/dev/null") {
+      continue;
+    }
+    targets.add(candidate);
+  }
+
+  return [...targets];
 }
 
 function applyMessageProviderToolPolicy(
@@ -464,11 +482,30 @@ export function createOpenClawCodingTools(options?: {
             ...args: Parameters<NonNullable<typeof applyPatchBaseTool>["execute"]>
           ) => {
             const [toolCallId, params, signal, onUpdate] = args;
-            return await enqueueApplyPatchMutation(workspaceRoot, async () => {
-              return await withWorkspaceLock(workspaceRoot, { kind: "dir" }, async () => {
-                return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
-              });
-            });
+            const targets = extractApplyPatchTargets(params)
+              .map((target) => path.resolve(workspaceRoot, target))
+              .toSorted((a, b) => a.localeCompare(b));
+            const lockTargets = targets.length > 0 ? targets : [workspaceRoot];
+
+            const runWithQueues = async (idx: number): Promise<unknown> => {
+              if (idx >= lockTargets.length) {
+                const locks = [] as Awaited<ReturnType<typeof acquireWorkspaceLock>>[];
+                try {
+                  for (const lockTarget of lockTargets) {
+                    locks.push(await acquireWorkspaceLock(lockTarget, { kind: "file" }));
+                  }
+                  return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
+                } finally {
+                  for (let i = locks.length - 1; i >= 0; i -= 1) {
+                    await locks[i]?.release();
+                  }
+                }
+              }
+              const queueKey = `file:${lockTargets[idx]}`;
+              return await enqueueMutationLockQueue(queueKey, async () => runWithQueues(idx + 1));
+            };
+
+            return await runWithQueues(0);
           },
         }
       : applyPatchBaseTool;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { resolveProcessScopedMap } from "../shared/process-scoped-map.js";
+import { resolvePathViaExistingAncestor } from "./boundary-path.js";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_POLL_INTERVAL_MS = 50;
@@ -49,16 +50,7 @@ function lockMapKey(kind: WorkspaceLockKind, normalizedTarget: string): string {
 async function normalizeTargetPath(targetPath: string, kind: WorkspaceLockKind): Promise<string> {
   const resolved = path.resolve(targetPath);
   if (kind === "file") {
-    try {
-      return await fs.realpath(resolved);
-    } catch {
-      try {
-        const realDir = await fs.realpath(path.dirname(resolved));
-        return path.join(realDir, path.basename(resolved));
-      } catch {
-        return resolved;
-      }
-    }
+    return await resolvePathViaExistingAncestor(resolved);
   }
   await fs.mkdir(resolved, { recursive: true });
   try {

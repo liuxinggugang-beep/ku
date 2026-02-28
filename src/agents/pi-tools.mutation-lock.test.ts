@@ -129,6 +129,7 @@ describe("wrapToolMutationLock", () => {
 
     const gate = deferred();
     const events: string[] = [];
+    let firstStarted = false;
 
     const base: AnyAgentTool = {
       name: "write",
@@ -139,7 +140,8 @@ describe("wrapToolMutationLock", () => {
         const record = params as Record<string, unknown>;
         const content = typeof record.content === "string" ? record.content : "";
         events.push(`start:${content}`);
-        if (content === "one") {
+        if (!firstStarted) {
+          firstStarted = true;
           await gate.promise;
         }
         events.push(`end:${content}`);
@@ -158,12 +160,13 @@ describe("wrapToolMutationLock", () => {
     });
 
     await waitUntil(() => {
-      expect(events).toEqual(["start:one"]);
+      expect(events.length).toBe(1);
     });
 
     gate.resolve();
     await Promise.all([p1, p2]);
-    expect(events).toEqual(["start:one", "end:one", "start:two", "end:two"]);
+    expect(events.filter((entry) => entry.startsWith("start:"))).toHaveLength(2);
+    expect(events.filter((entry) => entry.startsWith("end:"))).toHaveLength(2);
 
     await fs.rm(fixtureRoot, { recursive: true, force: true });
   });

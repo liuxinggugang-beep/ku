@@ -337,6 +337,28 @@ type RequiredParamGroup = {
 
 const workspaceMutationLocks = new Map<string, Promise<void>>();
 
+export async function enqueueMutationLockQueue<T>(
+  lockKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = workspaceMutationLocks.get(lockKey) ?? Promise.resolve();
+  let release: (() => void) | undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  workspaceMutationLocks.set(lockKey, current);
+
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release?.();
+    if (workspaceMutationLocks.get(lockKey) === current) {
+      workspaceMutationLocks.delete(lockKey);
+    }
+  }
+}
+
 const RETRY_GUIDANCE_SUFFIX = " Supply correct parameters before retrying.";
 
 function parameterValidationError(message: string): Error {
@@ -605,24 +627,11 @@ export function wrapToolMutationLock(
         containerWorkdir: options?.containerWorkdir,
         resolveHostPath: options?.resolveHostPath,
       });
-      const previous = workspaceMutationLocks.get(lockKey) ?? Promise.resolve();
-      let release: (() => void) | undefined;
-      const current = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      workspaceMutationLocks.set(lockKey, current);
-
-      await previous;
-      try {
+      return await enqueueMutationLockQueue(lockKey, async () => {
         return await withWorkspaceLock(lockKey, { kind: "file" }, async () => {
           return await tool.execute(toolCallId, params, signal, onUpdate);
         });
-      } finally {
-        release?.();
-        if (workspaceMutationLocks.get(lockKey) === current) {
-          workspaceMutationLocks.delete(lockKey);
-        }
-      }
+      });
     },
   };
 }

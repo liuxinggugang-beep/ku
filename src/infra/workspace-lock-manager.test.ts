@@ -227,6 +227,35 @@ describe("workspace lock manager", () => {
     await lock.release();
   });
 
+  it("canonicalizes missing nested file targets through existing symlink ancestors", async () => {
+    const dir = await makeCaseDir();
+    const realDir = path.join(dir, "real");
+    const linkDir = path.join(dir, "link");
+    await fs.mkdir(realDir, { recursive: true });
+    await fs.symlink(realDir, linkDir);
+
+    const realTarget = path.join(realDir, "new", "same.txt");
+    const aliasTarget = path.join(linkDir, "new", "same.txt");
+
+    const first = await acquireWorkspaceLock(realTarget, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+
+    const second = await acquireWorkspaceLock(aliasTarget, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+
+    expect(second.lockPath).toBe(first.lockPath);
+    await second.release();
+    await first.release();
+  });
+
   it("cleans lock artifact when payload write fails", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "write-fail.md");
