@@ -1,8 +1,7 @@
-import { MatrixClient } from "@vector-im/matrix-bot-sdk";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig } from "../../types.js";
-import { ensureMatrixSdkLoggingConfigured } from "./logging.js";
 import type { MatrixAuth, MatrixResolvedConfig } from "./types.js";
 
 function clean(value?: string): string {
@@ -117,21 +116,38 @@ export async function resolveMatrixAuth(params?: {
   if (resolved.accessToken) {
     let userId = resolved.userId;
     if (!userId) {
-      // Fetch userId from access token via whoami
-      ensureMatrixSdkLoggingConfigured();
-      const tempClient = new MatrixClient(resolved.homeserver, resolved.accessToken);
-      const whoami = await tempClient.getUserId();
-      userId = whoami;
-      // Save the credentials with the fetched userId
-      saveMatrixCredentials(
-        {
-          homeserver: resolved.homeserver,
-          userId,
-          accessToken: resolved.accessToken,
-        },
-        env,
-        accountId,
-      );
+      // Fetch userId + deviceId from whoami endpoint
+      const { response: whoamiResponse, release: releaseWhoami } = await fetchWithSsrFGuard({
+        url: `${resolved.homeserver}/_matrix/client/v3/account/whoami`,
+        init: { headers: { Authorization: `Bearer ${resolved.accessToken}` } },
+      });
+      try {
+        if (!whoamiResponse.ok) {
+          const errorText = await whoamiResponse.text();
+          throw new Error(`Matrix whoami failed: ${errorText}`);
+        }
+        const whoami = (await whoamiResponse.json()) as {
+          user_id?: string;
+          device_id?: string;
+        };
+        userId = whoami.user_id ?? "";
+        if (!userId) {
+          throw new Error("Matrix whoami did not return a user_id");
+        }
+        // Save credentials including deviceId so E2EE survives restarts
+        saveMatrixCredentials(
+          {
+            homeserver: resolved.homeserver,
+            userId,
+            accessToken: resolved.accessToken,
+            ...(whoami.device_id ? { deviceId: whoami.device_id } : {}),
+          },
+          env,
+          accountId,
+        );
+      } finally {
+        await releaseWhoami();
+      }
     } else if (cachedCredentials && cachedCredentials.accessToken === resolved.accessToken) {
       touchMatrixCredentials(env, accountId);
     }
@@ -168,52 +184,59 @@ export async function resolveMatrixAuth(params?: {
   }
 
   // Login with password using HTTP API
-  const loginResponse = await fetch(`${resolved.homeserver}/_matrix/client/v3/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      type: "m.login.password",
-      identifier: { type: "m.id.user", user: resolved.userId },
-      password: resolved.password,
-      initial_device_display_name: resolved.deviceName ?? "OpenClaw Gateway",
-    }),
+  const { response: loginResponse, release: releaseLogin } = await fetchWithSsrFGuard({
+    url: `${resolved.homeserver}/_matrix/client/v3/login`,
+    init: {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "m.login.password",
+        identifier: { type: "m.id.user", user: resolved.userId },
+        password: resolved.password,
+        initial_device_display_name: resolved.deviceName ?? "OpenClaw Gateway",
+      }),
+    },
   });
 
-  if (!loginResponse.ok) {
-    const errorText = await loginResponse.text();
-    throw new Error(`Matrix login failed: ${errorText}`);
+  try {
+    if (!loginResponse.ok) {
+      const errorText = await loginResponse.text();
+      throw new Error(`Matrix login failed: ${errorText}`);
+    }
+
+    const login = (await loginResponse.json()) as {
+      access_token?: string;
+      user_id?: string;
+      device_id?: string;
+    };
+
+    const accessToken = login.access_token?.trim();
+    if (!accessToken) {
+      throw new Error("Matrix login did not return an access token");
+    }
+
+    const auth: MatrixAuth = {
+      homeserver: resolved.homeserver,
+      userId: login.user_id ?? resolved.userId,
+      accessToken,
+      deviceName: resolved.deviceName,
+      initialSyncLimit: resolved.initialSyncLimit,
+      encryption: resolved.encryption,
+    };
+
+    saveMatrixCredentials(
+      {
+        homeserver: auth.homeserver,
+        userId: auth.userId,
+        accessToken: auth.accessToken,
+        deviceId: login.device_id,
+      },
+      env,
+      accountId,
+    );
+
+    return auth;
+  } finally {
+    await releaseLogin();
   }
-
-  const login = (await loginResponse.json()) as {
-    access_token?: string;
-    user_id?: string;
-    device_id?: string;
-  };
-
-  const accessToken = login.access_token?.trim();
-  if (!accessToken) {
-    throw new Error("Matrix login did not return an access token");
-  }
-
-  const auth: MatrixAuth = {
-    homeserver: resolved.homeserver,
-    userId: login.user_id ?? resolved.userId,
-    accessToken,
-    deviceName: resolved.deviceName,
-    initialSyncLimit: resolved.initialSyncLimit,
-    encryption: resolved.encryption,
-  };
-
-  saveMatrixCredentials(
-    {
-      homeserver: auth.homeserver,
-      userId: auth.userId,
-      accessToken: auth.accessToken,
-      deviceId: login.device_id,
-    },
-    env,
-    accountId,
-  );
-
-  return auth;
 }
