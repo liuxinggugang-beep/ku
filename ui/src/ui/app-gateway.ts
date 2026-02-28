@@ -27,6 +27,7 @@ import {
 } from "./controllers/exec-approval.ts";
 import { loadNodes } from "./controllers/nodes.ts";
 import { loadSessions } from "./controllers/sessions.ts";
+import type { PtyController } from "./controllers/terminal.ts";
 import {
   resolveGatewayErrorDetailCode,
   type GatewayEventFrame,
@@ -75,6 +76,8 @@ type GatewayHost = {
   execApprovalQueue: ExecApprovalRequest[];
   execApprovalError: string | null;
   updateAvailable: UpdateAvailable | null;
+  ptyController: PtyController;
+  ptySpawned: boolean;
 };
 
 type SessionDefaultsSnapshot = {
@@ -266,6 +269,14 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
     host.eventLog = host.eventLogBuffer;
   }
 
+  // Route PTY events to the controller
+  if (evt.event === "pty.data" || evt.event === "pty.exit") {
+    const consumed = host.ptyController.handleEvent(evt);
+    if (consumed && evt.event === "pty.exit") {
+      host.ptySpawned = false;
+    }
+    return;
+  }
   if (evt.event === "agent") {
     if (host.onboarding) {
       return;

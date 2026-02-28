@@ -4,7 +4,9 @@ import type { CronFieldErrors } from "./controllers/cron.ts";
 import type { DevicePairingList } from "./controllers/devices.ts";
 import type { ExecApprovalRequest } from "./controllers/exec-approval.ts";
 import type { ExecApprovalsFile, ExecApprovalsSnapshot } from "./controllers/exec-approvals.ts";
+import type { FsEntry } from "./controllers/files.ts";
 import type { SkillMessage } from "./controllers/skills.ts";
+import type { PtyController } from "./controllers/terminal.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "./gateway.ts";
 import type { Tab } from "./navigation.ts";
 import type { UiSettings } from "./storage.ts";
@@ -259,6 +261,19 @@ export type AppViewState = {
   logsMaxBytes: number;
   logsAtBottom: boolean;
   updateAvailable: import("./types.js").UpdateAvailable | null;
+  // File explorer state
+  fsPath: string;
+  fsLoading: boolean;
+  fsEntries: FsEntry[];
+  fsError: string | null;
+  fsFileContent: string | null;
+  fsFilePath: string | null;
+  fsFileLoading: boolean;
+  fsPathHistory: string[];
+  // PTY state
+  ptyController: PtyController;
+  ptySpawned: boolean;
+  ptyError: string | null;
   client: GatewayBrowserClient | null;
   refreshSessionsAfterChat: Set<string>;
   connect: () => void;
