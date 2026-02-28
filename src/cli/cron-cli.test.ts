@@ -551,4 +551,20 @@ describe("cron cli", () => {
   it("rejects --exact on edit when existing job is not cron", async () => {
     await expectCronEditWithScheduleLookupExit({ kind: "every", everyMs: 60_000 }, ["--exact"]);
   });
+
+  it("uses a longer default timeout for cron run", async () => {
+    await runCronCommand(["cron", "run", "job-1", "--expect-final"]);
+
+    const runCall = callGatewayFromCli.mock.calls.find((call) => call[0] === "cron.run");
+    const opts = (runCall?.[1] ?? {}) as { timeout?: string };
+    expect(opts.timeout).toBe("600000");
+  });
+
+  it("preserves explicit --timeout for cron run", async () => {
+    await runCronCommand(["cron", "run", "job-1", "--expect-final", "--timeout", "45000"]);
+
+    const runCall = callGatewayFromCli.mock.calls.find((call) => call[0] === "cron.run");
+    const opts = (runCall?.[1] ?? {}) as { timeout?: string };
+    expect(opts.timeout).toBe("45000");
+  });
 });
