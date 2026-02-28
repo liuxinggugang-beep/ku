@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { acquireWorkspaceLock, withWorkspaceLock } from "./workspace-lock-manager.js";
 
 let fixtureRoot = "";
@@ -46,7 +46,7 @@ describe("workspace lock manager", () => {
     ).rejects.toThrow(/workspace lock timeout/);
   });
 
-  it("does not reclaim an expired lock owned by a live process", async () => {
+  it("reclaims expired lock even when pid is live if lease is stale", async () => {
     const dir = await makeCaseDir();
     const target = path.join(dir, "state.json");
     const lockPath = `${target}.lock`;
@@ -61,14 +61,37 @@ describe("workspace lock manager", () => {
     };
     await fs.writeFile(lockPath, JSON.stringify(expiredButLivePayload), "utf8");
 
-    await expect(
-      acquireWorkspaceLock(target, {
-        kind: "file",
-        timeoutMs: 25,
-        pollIntervalMs: 5,
-        ttlMs: 5_000,
-      }),
-    ).rejects.toThrow(/workspace lock timeout/);
+    const lock = await acquireWorkspaceLock(target, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+    await lock.release();
+  });
+
+  it("refresh extends lease for live lock holders", async () => {
+    const dir = await makeCaseDir();
+    const target = path.join(dir, "lease.json");
+
+    const lock = await acquireWorkspaceLock(target, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 40,
+    });
+
+    const beforeRaw = await fs.readFile(lock.lockPath, "utf8");
+    const before = JSON.parse(beforeRaw) as { expiresAt: string };
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await lock.refresh();
+
+    const afterRaw = await fs.readFile(lock.lockPath, "utf8");
+    const after = JSON.parse(afterRaw) as { expiresAt: string };
+    expect(Date.parse(after.expiresAt)).toBeGreaterThan(Date.parse(before.expiresAt));
+
+    await lock.release();
   });
 
   it("reclaims expired live-pid locks that lack ownerId metadata", async () => {
@@ -179,6 +202,53 @@ describe("workspace lock manager", () => {
 
     await second.release();
     await first.release();
+  });
+
+  it("does not create parent directories for missing file-lock targets", async () => {
+    const dir = await makeCaseDir();
+    const nestedTarget = path.join(dir, "missing", "notes.md");
+
+    await expect(
+      acquireWorkspaceLock(nestedTarget, {
+        kind: "file",
+        timeoutMs: 25,
+        pollIntervalMs: 5,
+        ttlMs: 5_000,
+      }),
+    ).rejects.toBeTruthy();
+
+    await expect(fs.stat(path.join(dir, "missing"))).rejects.toBeTruthy();
+  });
+
+  it("cleans lock artifact when payload write fails", async () => {
+    const dir = await makeCaseDir();
+    const target = path.join(dir, "write-fail.md");
+    const lockPath = `${target}.lock`;
+
+    const openSpy = vi.spyOn(fs, "open").mockImplementation(async (filePath) => {
+      await fs.writeFile(String(filePath), "", "utf8");
+      return {
+        writeFile: async () => {
+          throw new Error("synthetic write failure");
+        },
+        close: async () => {},
+      } as unknown as Awaited<ReturnType<typeof fs.open>>;
+    });
+
+    try {
+      await expect(
+        acquireWorkspaceLock(target, {
+          kind: "file",
+          timeoutMs: 25,
+          pollIntervalMs: 5,
+          ttlMs: 5_000,
+        }),
+      ).rejects.toThrow(/synthetic write failure/);
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    await expect(fs.stat(lockPath)).rejects.toBeTruthy();
   });
 
   it("always releases lock in withWorkspaceLock finally path", async () => {

@@ -559,13 +559,17 @@ async function canonicalizeMutationLockTarget(params: {
   filePath: string;
   root: string;
   containerWorkdir?: string;
+  resolveHostPath?: (filePath: string) => string;
 }): Promise<string> {
   const mapped = mapContainerPathToWorkspaceRoot({
     filePath: params.filePath,
     root: params.root,
     containerWorkdir: params.containerWorkdir,
   });
-  const resolved = path.resolve(params.root, mapped);
+  const resolvedFromSandbox = params.resolveHostPath?.(params.filePath);
+  const resolved = resolvedFromSandbox
+    ? path.resolve(resolvedFromSandbox)
+    : path.resolve(params.root, mapped);
   try {
     return await fs.realpath(resolved);
   } catch {
@@ -581,7 +585,7 @@ async function canonicalizeMutationLockTarget(params: {
 export function wrapToolMutationLock(
   tool: AnyAgentTool,
   root: string,
-  options?: { containerWorkdir?: string },
+  options?: { containerWorkdir?: string; resolveHostPath?: (filePath: string) => string },
 ): AnyAgentTool {
   return {
     ...tool,
@@ -599,6 +603,7 @@ export function wrapToolMutationLock(
         filePath: filePathRaw,
         root,
         containerWorkdir: options?.containerWorkdir,
+        resolveHostPath: options?.resolveHostPath,
       });
       const previous = workspaceMutationLocks.get(lockKey) ?? Promise.resolve();
       let release: (() => void) | undefined;
@@ -713,6 +718,7 @@ type SandboxToolParams = {
   imageSanitization?: ImageSanitizationLimits;
   mutationLockingEnabled?: boolean;
   containerWorkdir?: string;
+  resolveHostPath?: (filePath: string) => string;
 };
 
 export function createSandboxedReadTool(params: SandboxToolParams) {
@@ -733,6 +739,7 @@ export function createSandboxedWriteTool(params: SandboxToolParams) {
   return params.mutationLockingEnabled
     ? wrapToolMutationLock(normalized, params.root, {
         containerWorkdir: params.containerWorkdir,
+        resolveHostPath: params.resolveHostPath,
       })
     : normalized;
 }
@@ -745,6 +752,7 @@ export function createSandboxedEditTool(params: SandboxToolParams) {
   return params.mutationLockingEnabled
     ? wrapToolMutationLock(normalized, params.root, {
         containerWorkdir: params.containerWorkdir,
+        resolveHostPath: params.resolveHostPath,
       })
     : normalized;
 }

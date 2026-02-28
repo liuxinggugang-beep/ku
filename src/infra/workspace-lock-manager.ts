@@ -35,6 +35,7 @@ type HeldLock = {
 export type WorkspaceLockHandle = {
   lockPath: string;
   release: () => Promise<void>;
+  refresh: () => Promise<void>;
 };
 
 const HELD_WORKSPACE_LOCKS_KEY = Symbol.for("openclaw.workspaceLockManager.heldLocks");
@@ -47,7 +48,6 @@ function lockMapKey(kind: WorkspaceLockKind, normalizedTarget: string): string {
 async function normalizeTargetPath(targetPath: string, kind: WorkspaceLockKind): Promise<string> {
   const resolved = path.resolve(targetPath);
   if (kind === "file") {
-    await fs.mkdir(path.dirname(resolved), { recursive: true });
     try {
       return await fs.realpath(resolved);
     } catch {
@@ -115,9 +115,9 @@ async function isStaleLock(lockPath: string, ttlMs: number): Promise<boolean> {
     }
 
     if (payload.pid && isPidAlive(payload.pid)) {
-      // Trust live owners only when ownerId is present (new format).
-      // Legacy/invalid payloads (missing ownerId) should still age out to avoid PID-reuse wedges.
-      if (payload.ownerId) {
+      // Only treat live PID locks as fresh when owner metadata exists AND the lease is current.
+      // This supports lease refresh for long mutations and allows stale reclaim if lease renewal stops.
+      if (payload.ownerId && !isTimestampExpired(payload.expiresAt)) {
         return false;
       }
     }
@@ -137,6 +137,25 @@ async function isStaleLock(lockPath: string, ttlMs: number): Promise<boolean> {
   } catch {
     return true;
   }
+}
+
+async function refreshLock(mapKey: string, ttlMs: number): Promise<void> {
+  const held = HELD_WORKSPACE_LOCKS.get(mapKey);
+  if (!held) {
+    return;
+  }
+  const payload = await readPayload(held.lockPath);
+  const lockOwnedByThisProcess =
+    payload && payload.pid === process.pid && payload.ownerId === held.ownerId;
+  if (!lockOwnedByThisProcess) {
+    return;
+  }
+  const now = Date.now();
+  const refreshed: LockPayload = {
+    ...payload,
+    expiresAt: new Date(now + ttlMs).toISOString(),
+  };
+  await fs.writeFile(held.lockPath, JSON.stringify(refreshed), "utf8").catch(() => undefined);
 }
 
 async function releaseLock(mapKey: string): Promise<void> {
@@ -178,6 +197,7 @@ export async function acquireWorkspaceLock(
     return {
       lockPath,
       release: () => releaseLock(mapKey),
+      refresh: () => refreshLock(mapKey, ttlMs),
     };
   }
 
@@ -185,21 +205,32 @@ export async function acquireWorkspaceLock(
   while (Date.now() - startedAt <= timeoutMs) {
     try {
       const handle = await fs.open(lockPath, "wx");
-      const now = Date.now();
-      const payload: LockPayload = {
-        pid: process.pid,
-        ownerId: randomUUID(),
-        createdAt: new Date(now).toISOString(),
-        expiresAt: new Date(now + ttlMs).toISOString(),
-        targetPath: normalizedTarget,
-        kind,
-      };
-      await handle.writeFile(JSON.stringify(payload), "utf8");
+      let payload: LockPayload | null = null;
+      try {
+        const now = Date.now();
+        payload = {
+          pid: process.pid,
+          ownerId: randomUUID(),
+          createdAt: new Date(now).toISOString(),
+          expiresAt: new Date(now + ttlMs).toISOString(),
+          targetPath: normalizedTarget,
+          kind,
+        };
+        await handle.writeFile(JSON.stringify(payload), "utf8");
+      } catch (writeErr) {
+        await handle.close().catch(() => undefined);
+        await fs.rm(lockPath, { force: true }).catch(() => undefined);
+        throw writeErr;
+      }
       await handle.close();
+      if (!payload) {
+        throw new Error(`workspace lock payload creation failed for ${normalizedTarget}`);
+      }
       HELD_WORKSPACE_LOCKS.set(mapKey, { count: 1, lockPath, ownerId: payload.ownerId });
       return {
         lockPath,
         release: () => releaseLock(mapKey),
+        refresh: () => refreshLock(mapKey, ttlMs),
       };
     } catch (err) {
       const code = (err as { code?: string }).code;
@@ -227,10 +258,17 @@ export async function withWorkspaceLock<T>(
   options: WorkspaceLockOptions = {},
   fn: () => Promise<T>,
 ): Promise<T> {
+  const ttlMs = Math.max(1, options.ttlMs ?? DEFAULT_TTL_MS);
+  const refreshEveryMs = Math.max(1_000, Math.floor(ttlMs / 3));
   const lock = await acquireWorkspaceLock(targetPath, options);
+  const timer = setInterval(() => {
+    void lock.refresh();
+  }, refreshEveryMs);
+  timer.unref?.();
   try {
     return await fn();
   } finally {
+    clearInterval(timer);
     await lock.release();
   }
 }

@@ -2,6 +2,7 @@ import { codingTools, createReadTool, readTool } from "@mariozechner/pi-coding-a
 import type { OpenClawConfig } from "../config/config.js";
 import type { ToolLoopDetectionConfig } from "../config/types.tools.js";
 import { resolveMergedSafeBinProfileFixtures } from "../infra/exec-safe-bin-runtime-policy.js";
+import { withWorkspaceLock } from "../infra/workspace-lock-manager.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tools.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -43,6 +44,7 @@ import {
 import { cleanToolSchemaForGemini, normalizeToolParameters } from "./pi-tools.schema.js";
 import type { AnyAgentTool } from "./pi-tools.types.js";
 import type { SandboxContext } from "./sandbox.js";
+import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import { createToolFsPolicy, resolveToolFsConfig } from "./tool-fs-policy.js";
 import {
@@ -329,6 +331,16 @@ export function createOpenClawCodingTools(options?: {
   const imageSanitization = resolveImageSanitizationLimits(options?.config);
   const mutationLockingEnabled =
     options?.config?.agents?.defaults?.sharedWorkspaceLocking?.enabled === true;
+  const sandboxMutationLockHostPathResolver = sandbox
+    ? (filePath: string) =>
+        resolveSandboxFsPathWithMounts({
+          filePath,
+          cwd: sandbox.workspaceDir,
+          defaultWorkspaceRoot: sandbox.workspaceDir,
+          defaultContainerRoot: sandbox.containerWorkdir,
+          mounts: buildSandboxFsMounts(sandbox),
+        }).hostPath
+    : undefined;
 
   const base = (codingTools as unknown as AnyAgentTool[]).flatMap((tool) => {
     if (tool.name === readTool.name) {
@@ -419,7 +431,7 @@ export function createOpenClawCodingTools(options?: {
     cleanupMs: cleanupMsOverride ?? execConfig.cleanupMs,
     scopeKey,
   });
-  const applyPatchTool =
+  const applyPatchBaseTool =
     !applyPatchEnabled || (sandboxRoot && !allowWorkspaceWrites)
       ? null
       : createApplyPatchTool({
@@ -430,6 +442,20 @@ export function createOpenClawCodingTools(options?: {
               : undefined,
           workspaceOnly: applyPatchWorkspaceOnly,
         });
+  const applyPatchTool =
+    applyPatchBaseTool && mutationLockingEnabled
+      ? {
+          ...applyPatchBaseTool,
+          execute: async (
+            ...args: Parameters<NonNullable<typeof applyPatchBaseTool>["execute"]>
+          ) => {
+            const [toolCallId, params, signal, onUpdate] = args;
+            return await withWorkspaceLock(workspaceRoot, { kind: "dir" }, async () => {
+              return await applyPatchBaseTool.execute(toolCallId, params, signal, onUpdate);
+            });
+          },
+        }
+      : applyPatchBaseTool;
   const tools: AnyAgentTool[] = [
     ...base,
     ...(sandboxRoot
@@ -442,6 +468,7 @@ export function createOpenClawCodingTools(options?: {
                     bridge: sandboxFsBridge!,
                     mutationLockingEnabled,
                     containerWorkdir: sandbox.containerWorkdir,
+                    resolveHostPath: sandboxMutationLockHostPathResolver,
                   }),
                   sandboxRoot,
                   {
@@ -453,6 +480,7 @@ export function createOpenClawCodingTools(options?: {
                   bridge: sandboxFsBridge!,
                   mutationLockingEnabled,
                   containerWorkdir: sandbox.containerWorkdir,
+                  resolveHostPath: sandboxMutationLockHostPathResolver,
                 }),
             workspaceOnly
               ? wrapToolWorkspaceRootGuardWithOptions(
@@ -461,6 +489,7 @@ export function createOpenClawCodingTools(options?: {
                     bridge: sandboxFsBridge!,
                     mutationLockingEnabled,
                     containerWorkdir: sandbox.containerWorkdir,
+                    resolveHostPath: sandboxMutationLockHostPathResolver,
                   }),
                   sandboxRoot,
                   {
@@ -472,6 +501,7 @@ export function createOpenClawCodingTools(options?: {
                   bridge: sandboxFsBridge!,
                   mutationLockingEnabled,
                   containerWorkdir: sandbox.containerWorkdir,
+                  resolveHostPath: sandboxMutationLockHostPathResolver,
                 }),
           ]
         : []
