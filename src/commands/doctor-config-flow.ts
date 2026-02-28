@@ -1,6 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ZodIssue } from "zod";
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import {
+  normalizeProviderId,
+  parseModelRef,
+  resolveConfiguredModelRef,
+} from "../agents/model-selection.js";
+import { IMPLICIT_PROVIDER_IDS } from "../agents/models-config.providers.js";
 import { normalizeChatChannelId } from "../channels/registry.js";
 import {
   isNumericTelegramUserId,
@@ -16,6 +23,7 @@ import {
   readConfigFileSnapshot,
 } from "../config/config.js";
 import { collectProviderDangerousNameMatchingScopes } from "../config/dangerous-name-matching.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { parseToolsBySenderTypedKey } from "../config/types.tools.js";
 import { resolveCommandResolutionFromArgv } from "../infra/exec-command-resolution.js";
@@ -1726,6 +1734,169 @@ async function maybeMigrateLegacyConfig(): Promise<string[]> {
   return changes;
 }
 
+// Well-known providers built into pi-ai's model registry. These always have
+// model routing available without requiring explicit models.providers entries.
+const PI_BUILTIN_PROVIDERS = new Set([
+  "amazon-bedrock",
+  "anthropic",
+  "azure-openai-responses",
+  "cerebras",
+  "github-copilot",
+  "google",
+  "google-antigravity",
+  "google-gemini-cli",
+  "google-vertex",
+  "groq",
+  "huggingface",
+  "kimi-coding",
+  "minimax",
+  "minimax-cn",
+  "mistral",
+  "openai",
+  "openai-codex",
+  "opencode",
+  "openrouter",
+  "vercel-ai-gateway",
+  "xai",
+  "zai",
+]);
+
+type FallbackProviderWarning = {
+  /** Config path label (e.g. "agents.defaults.model.fallbacks[0]"). */
+  path: string;
+  /** The raw fallback entry string. */
+  entry: string;
+  /** The resolved (normalized) provider id. */
+  provider: string;
+  /** Defined provider ids for the hint message. */
+  definedProviders: string[];
+};
+
+/**
+ * Scan all fallback references in the config and flag any that reference
+ * providers not defined in models.providers and not a known built-in.
+ */
+export function collectFallbackProviderWarnings(cfg: OpenClawConfig): FallbackProviderWarning[] {
+  const explicitProviders = cfg.models?.providers;
+  const cliBackends = cfg.agents?.defaults?.cliBackends;
+
+  // Build the set of known provider ids (normalized).
+  // Include built-in providers and implicit providers (those discovered at
+  // runtime via env/credentials in resolveImplicitProviders) so that valid
+  // fallback refs for implicitly available providers don't trigger false warnings.
+  const definedProviderIds = new Set([...PI_BUILTIN_PROVIDERS, ...IMPLICIT_PROVIDER_IDS]);
+  if (explicitProviders) {
+    for (const key of Object.keys(explicitProviders)) {
+      definedProviderIds.add(normalizeProviderId(key));
+    }
+  }
+  if (cliBackends) {
+    for (const key of Object.keys(cliBackends)) {
+      definedProviderIds.add(normalizeProviderId(key));
+    }
+  }
+  // claude-cli and codex-cli are recognized CLI providers.
+  definedProviderIds.add("claude-cli");
+  definedProviderIds.add("codex-cli");
+
+  const definedList = [...definedProviderIds].toSorted();
+  const warnings: FallbackProviderWarning[] = [];
+
+  // Derive the effective default provider from the configured primary model,
+  // matching the runtime behavior in resolveFallbackCandidates (model-fallback.ts).
+  // This ensures providerless fallback entries like "fallback-model" are validated
+  // against the same provider that the runtime would infer, not a hardcoded "anthropic".
+  const primaryRef = resolveConfiguredModelRef({
+    cfg,
+    defaultProvider: DEFAULT_PROVIDER,
+    defaultModel: DEFAULT_MODEL,
+  });
+  const effectiveDefaultProvider = primaryRef.provider;
+
+  const checkFallback = (pathLabel: string, entry: string, defaultProvider: string) => {
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      return;
+    }
+    const ref = parseModelRef(trimmed, defaultProvider);
+    if (!ref) {
+      return;
+    }
+    const normalized = normalizeProviderId(ref.provider);
+    if (!definedProviderIds.has(normalized)) {
+      warnings.push({
+        path: pathLabel,
+        entry: trimmed,
+        provider: normalized,
+        definedProviders: definedList,
+      });
+    }
+  };
+
+  // Check agents.defaults.model fallbacks.
+  const defaultModelFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
+  for (let i = 0; i < defaultModelFallbacks.length; i++) {
+    checkFallback(
+      `agents.defaults.model.fallbacks[${i}]`,
+      defaultModelFallbacks[i],
+      effectiveDefaultProvider,
+    );
+  }
+
+  // Check agents.defaults.imageModel fallbacks.
+  // Runtime image failover (resolveImageFallbackCandidates) always uses DEFAULT_PROVIDER
+  // for providerless entries, not the text model's provider.
+  const defaultImageFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel);
+  for (let i = 0; i < defaultImageFallbacks.length; i++) {
+    checkFallback(
+      `agents.defaults.imageModel.fallbacks[${i}]`,
+      defaultImageFallbacks[i],
+      DEFAULT_PROVIDER,
+    );
+  }
+
+  // Check agents.defaults.subagents.model fallbacks.
+  const subagentFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.subagents?.model);
+  for (let i = 0; i < subagentFallbacks.length; i++) {
+    checkFallback(
+      `agents.defaults.subagents.model.fallbacks[${i}]`,
+      subagentFallbacks[i],
+      effectiveDefaultProvider,
+    );
+  }
+
+  // Check per-agent fallbacks.
+  // Runtime (resolveFallbackCandidates) always derives the default provider from
+  // the GLOBAL configured primary model, not the per-agent primary. Use the global
+  // effectiveDefaultProvider so validation matches runtime behavior.
+  const agentList = Array.isArray(cfg.agents?.list) ? cfg.agents.list : [];
+  for (const agent of agentList) {
+    if (!agent || typeof agent !== "object") {
+      continue;
+    }
+    const agentId = typeof agent.id === "string" ? agent.id : "?";
+
+    const agentFallbacks = resolveAgentModelFallbackValues(agent.model);
+    for (let i = 0; i < agentFallbacks.length; i++) {
+      checkFallback(
+        `agents.list[${agentId}].model.fallbacks[${i}]`,
+        agentFallbacks[i],
+        effectiveDefaultProvider,
+      );
+    }
+    const subagentModelFallbacks = resolveAgentModelFallbackValues(agent.subagents?.model);
+    for (let i = 0; i < subagentModelFallbacks.length; i++) {
+      checkFallback(
+        `agents.list[${agentId}].subagents.model.fallbacks[${i}]`,
+        subagentModelFallbacks[i],
+        effectiveDefaultProvider,
+      );
+    }
+  }
+
+  return warnings;
+}
+
 export async function loadAndMaybeMigrateDoctorConfig(params: {
   options: DoctorOptions;
   confirm: (p: { message: string; initialValue: boolean }) => Promise<boolean>;
@@ -2040,6 +2211,17 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
 
   noteOpencodeProviderOverrides(cfg);
+
+  const fallbackProviderWarnings = collectFallbackProviderWarnings(cfg);
+  if (fallbackProviderWarnings.length > 0) {
+    const lines = fallbackProviderWarnings.map((w) => {
+      const definedHint =
+        w.definedProviders.length > 0 ? ` Defined providers: ${w.definedProviders.join(", ")}` : "";
+      return `- ${w.path}: "${w.entry}" references undefined provider "${w.provider}".${definedHint}`;
+    });
+    lines.push("- Fix: add the missing provider to models.providers or check for typos.");
+    note(lines.join("\n"), "Fallback provider warnings");
+  }
 
   return {
     cfg,
