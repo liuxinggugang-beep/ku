@@ -253,10 +253,7 @@ export async function refreshActiveTab(host: SettingsHost) {
     scheduleLogsScroll(host as unknown as Parameters<typeof scheduleLogsScroll>[0], true);
   }
   if (host.tab === "files") {
-    const filesHost = host as unknown as { fsEntries: unknown[] };
-    if (filesHost.fsEntries.length === 0) {
-      await loadFsDirectory(host as unknown as FilesState);
-    }
+    await loadFsDirectory(host as unknown as FilesState);
   }
 }
 

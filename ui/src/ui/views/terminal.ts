@@ -42,8 +42,13 @@ export function renderTerminal(props: TerminalProps) {
           ${ref((el) => {
             if (el instanceof HTMLElement && props.ptyController) {
               props.ptyController.mount(el);
-              // Auto-spawn once if connected and not yet spawned
-              if (props.connected && !props.ptySpawned && !props.ptyError) {
+              // Auto-spawn once if connected and not yet spawned (skip if user explicitly killed)
+              if (
+                props.connected &&
+                !props.ptySpawned &&
+                !props.ptyError &&
+                !props.ptyController.userKilled
+              ) {
                 // Defer to avoid triggering state update during render
                 queueMicrotask(() => props.onPtySpawn());
               }

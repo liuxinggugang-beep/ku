@@ -32,6 +32,8 @@ export class PtyController {
   private _spawned = false;
   private _error: string | null = null;
   private _spawnInFlight = false;
+  /** Set when the user explicitly kills the session; prevents auto-respawn. */
+  private _userKilled = false;
 
   get spawned(): boolean {
     return this._spawned;
@@ -39,6 +41,10 @@ export class PtyController {
 
   get error(): string | null {
     return this._error;
+  }
+
+  get userKilled(): boolean {
+    return this._userKilled;
   }
 
   get state(): PtyState {
@@ -154,6 +160,7 @@ export class PtyController {
     }
     this.client = client;
     this._error = null;
+    this._userKilled = false;
     this._spawnInFlight = true;
 
     if (!this.term) {
@@ -206,6 +213,17 @@ export class PtyController {
   }
 
   /**
+   * Reset spawn-related state without killing xterm.  Called when the
+   * gateway websocket closes (the server already destroyed the PTY).
+   */
+  resetSpawnState(): void {
+    this._spawned = false;
+    this._spawnInFlight = false;
+    this._userKilled = false;
+    this._error = null;
+  }
+
+  /**
    * Fit the terminal to its container. Call after visibility changes.
    */
   fit(): void {
@@ -224,6 +242,7 @@ export class PtyController {
       }
     }
     this._spawned = false;
+    this._userKilled = true;
   }
 
   /**
@@ -242,6 +261,7 @@ export class PtyController {
     this.currentParent = null;
     this._spawned = false;
     this._spawnInFlight = false;
+    this._userKilled = false;
     this._error = null;
   }
 }

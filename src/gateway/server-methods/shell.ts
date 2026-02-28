@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -69,6 +69,9 @@ type PtySession = {
 /** One PTY per client connection. Keyed by connId. */
 const ptySessions = new Map<string, PtySession>();
 
+/** Guard against concurrent pty.spawn for the same connId. */
+const ptySpawning = new Set<string>();
+
 const MAX_PTY_SESSIONS = 8;
 const PTY_DATA_EVENT = "pty.data";
 const PTY_EXIT_EVENT = "pty.exit";
@@ -130,6 +133,74 @@ export function cleanupPtySessions(): void {
 
 export function cleanupPtyForConn(connId: string): void {
   destroySession(connId);
+}
+
+// ---------------------------------------------------------------------------
+// PTY spawn inner (extracted to keep the guard clean)
+// ---------------------------------------------------------------------------
+
+async function ptySpawnInner(
+  connId: string,
+  p: PtySpawnParams,
+  context: GatewayRequestContext,
+  respond: RespondFn,
+): Promise<void> {
+  const cols = typeof p?.cols === "number" && p.cols > 0 ? p.cols : 80;
+  const rows = typeof p?.rows === "number" && p.rows > 0 ? p.rows : 24;
+  const cwd = resolveAbsPath(p?.cwd);
+
+  let spawnPty: PtySpawn;
+  try {
+    spawnPty = await loadPtySpawn();
+  } catch (err) {
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.UNAVAILABLE, `PTY unavailable: ${String(err)}`),
+    );
+    return;
+  }
+
+  const shell = getDefaultShell();
+  const env: Record<string, string> = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    ),
+    TERM: "xterm-256color",
+    COLORTERM: "truecolor",
+  };
+
+  try {
+    const pty = spawnPty(shell, [], { name: "xterm-256color", cols, rows, cwd, env });
+    const session: PtySession = { pty, connId, createdAt: Date.now() };
+    ptySessions.set(connId, session);
+
+    // Stream data from PTY to client via gateway events
+    const connIdSet = new Set([connId]);
+    pty.onData((data: string) => {
+      context.broadcastToConnIds(PTY_DATA_EVENT, { data }, connIdSet);
+    });
+
+    pty.onExit((ev: PtyExitEvent) => {
+      // Only broadcast exit and clean up if this PTY is still the mapped
+      // session — a replacement spawn may already be active.
+      const current = ptySessions.get(connId);
+      if (current && current.pty === pty) {
+        context.broadcastToConnIds(
+          PTY_EXIT_EVENT,
+          { exitCode: ev.exitCode, signal: ev.signal },
+          connIdSet,
+        );
+        ptySessions.delete(connId);
+      }
+    });
+
+    respond(true, { pid: pty.pid, cols, rows, shell }, undefined);
+  } catch (err) {
+    respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, `spawn failed: ${String(err)}`));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -206,7 +277,9 @@ export const shellHandlers: GatewayRequestHandlers = {
 
     const filePath = resolveAbsPath(p.path);
     const maxBytes =
-      typeof p.maxBytes === "number" && p.maxBytes > 0 ? p.maxBytes : MAX_OUTPUT_BYTES;
+      typeof p.maxBytes === "number" && p.maxBytes > 0
+        ? Math.min(p.maxBytes, MAX_OUTPUT_BYTES)
+        : MAX_OUTPUT_BYTES;
 
     try {
       const stat = await fs.stat(filePath);
@@ -259,6 +332,16 @@ export const shellHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    // Prevent concurrent spawns for the same connId
+    if (ptySpawning.has(connId)) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "spawn already in progress"),
+      );
+      return;
+    }
+
     // Enforce limit
     if (ptySessions.size >= MAX_PTY_SESSIONS && !ptySessions.has(connId)) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "too many PTY sessions"));
@@ -268,62 +351,11 @@ export const shellHandlers: GatewayRequestHandlers = {
     // Kill existing session for this client
     destroySession(connId);
 
-    const p = params as PtySpawnParams;
-    const cols = typeof p?.cols === "number" && p.cols > 0 ? p.cols : 80;
-    const rows = typeof p?.rows === "number" && p.rows > 0 ? p.rows : 24;
-    const cwd = resolveAbsPath(p?.cwd);
-
-    let spawnPty: PtySpawn;
+    ptySpawning.add(connId);
     try {
-      spawnPty = await loadPtySpawn();
-    } catch (err) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, `PTY unavailable: ${String(err)}`),
-      );
-      return;
-    }
-
-    const shell = getDefaultShell();
-    const env: Record<string, string> = {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(
-          (entry): entry is [string, string] => entry[1] !== undefined,
-        ),
-      ),
-      TERM: "xterm-256color",
-      COLORTERM: "truecolor",
-    };
-
-    try {
-      const pty = spawnPty(shell, [], { name: "xterm-256color", cols, rows, cwd, env });
-      const session: PtySession = { pty, connId, createdAt: Date.now() };
-      ptySessions.set(connId, session);
-
-      // Stream data from PTY to client via gateway events
-      const connIdSet = new Set([connId]);
-      pty.onData((data: string) => {
-        context.broadcastToConnIds(PTY_DATA_EVENT, { data }, connIdSet);
-      });
-
-      pty.onExit((ev: PtyExitEvent) => {
-        context.broadcastToConnIds(
-          PTY_EXIT_EVENT,
-          { exitCode: ev.exitCode, signal: ev.signal },
-          connIdSet,
-        );
-        // Only delete if this PTY is still the mapped session (avoids removing
-        // a replacement session when the old PTY exits asynchronously).
-        const current = ptySessions.get(connId);
-        if (current && current.pty === pty) {
-          ptySessions.delete(connId);
-        }
-      });
-
-      respond(true, { pid: pty.pid, cols, rows, shell }, undefined);
-    } catch (err) {
-      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, `spawn failed: ${String(err)}`));
+      await ptySpawnInner(connId, params as PtySpawnParams, context, respond);
+    } finally {
+      ptySpawning.delete(connId);
     }
   },
 

@@ -182,8 +182,9 @@ export function connectGateway(host: GatewayHost) {
         return;
       }
       host.connected = false;
-      // Server destroys PTY sessions on WS close; reset UI state so
-      // auto-spawn works correctly after reconnect.
+      // Server destroys PTY sessions on WS close; reset controller + UI
+      // state so auto-spawn works correctly after reconnect.
+      host.ptyController.resetSpawnState();
       host.ptySpawned = false;
       // Code 1012 = Service Restart (expected during config saves, don't show as error)
       host.lastErrorCode =
