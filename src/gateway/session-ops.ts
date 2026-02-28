@@ -168,6 +168,13 @@ export async function resetSessionByKey(params: {
       primaryKey = result.primaryKey;
     } else {
       primaryKey = target.canonicalKey;
+      // When called without migrateStore (plugin SDK path), the entry may live
+      // under a legacy key that differs from the canonical key. Copy it over so
+      // settings are preserved and the store converges to canonical keys.
+      if (legacyKey && store[legacyKey] && !store[primaryKey]) {
+        store[primaryKey] = store[legacyKey];
+        delete store[legacyKey];
+      }
     }
     const existing = store[primaryKey];
     oldSessionId = existing?.sessionId;

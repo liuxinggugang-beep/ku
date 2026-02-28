@@ -147,6 +147,15 @@ export type PluginRegistryParams = {
 const resetCooldownMap = new Map<string, number>();
 const RESET_COOLDOWN_MS = 5_000;
 
+/** Remove expired entries so the cooldown map doesn't grow without bound. */
+function evictExpiredCooldowns(now: number): void {
+  for (const [k, ts] of resetCooldownMap) {
+    if (now - ts >= RESET_COOLDOWN_MS) {
+      resetCooldownMap.delete(k);
+    }
+  }
+}
+
 export function createEmptyPluginRegistry(): PluginRegistry {
   return {
     plugins: [],
@@ -508,21 +517,32 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
           return { ok: false, key: "", error: "key required" };
         }
 
+        // Lazy imports to avoid circular dependency at module load time
+        const [{ resetSessionByKey }, { resolveSessionStoreKey }, { loadConfig }] =
+          await Promise.all([
+            import("../gateway/session-ops.js"),
+            import("../gateway/session-utils.js"),
+            import("../config/config.js"),
+          ]);
+
+        // Canonicalize key so cooldown works regardless of input casing/format
+        const cfg = loadConfig();
+        const canonicalKey = resolveSessionStoreKey({ cfg, sessionKey: trimmedKey });
+
         // Per-key cooldown to prevent infinite reset loops
         const now = Date.now();
-        const lastReset = resetCooldownMap.get(trimmedKey) ?? 0;
+        evictExpiredCooldowns(now);
+        const lastReset = resetCooldownMap.get(canonicalKey) ?? 0;
         if (now - lastReset < RESET_COOLDOWN_MS) {
           return {
             ok: false,
-            key: trimmedKey,
+            key: canonicalKey,
             error: `reset cooldown: last reset was ${now - lastReset}ms ago (minimum ${RESET_COOLDOWN_MS}ms)`,
           };
         }
-        resetCooldownMap.set(trimmedKey, now);
+        resetCooldownMap.set(canonicalKey, now);
 
         try {
-          // Lazy import to avoid circular dependency at module load time
-          const { resetSessionByKey } = await import("../gateway/session-ops.js");
           const result = await resetSessionByKey({
             key: trimmedKey,
             reason,
