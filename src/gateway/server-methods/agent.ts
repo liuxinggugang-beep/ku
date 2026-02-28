@@ -11,12 +11,15 @@ import {
   type SessionEntry,
   updateSessionStore,
 } from "../../config/sessions.js";
-import { registerAgentRunContext } from "../../infra/agent-events.js";
+import { logVerbose } from "../../globals.js";
+import {
+  registerAgentRunContext,
+  extractSkillInvocationRouting,
+} from "../../infra/agent-events.js";
 import {
   resolveAgentDeliveryPlan,
   resolveAgentOutboundTarget,
 } from "../../infra/outbound/agent-delivery.js";
-import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { classifySessionKeyShape, normalizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import { normalizeInputProvenance, type InputProvenance } from "../../sessions/input-provenance.js";
@@ -49,11 +52,81 @@ import {
 import { formatForLog } from "../ws-log.js";
 import { waitForAgentJob } from "./agent-job.js";
 import { injectTimestamp, timestampOptsFromConfig } from "./agent-timestamp.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
 import { sessionsHandlers } from "./sessions.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 const RESET_COMMAND_RE = /^\/(new|reset)(?:\s+([\s\S]*))?$/i;
+
+/**
+ * Extract confidence from agent response text.
+ * Looks for structured JSON with confidence field, or common patterns.
+ * Returns undefined if no confidence can be extracted.
+ * @internal Exported for testing only
+ */
+export function extractConfidenceFromResponse(text: string): number | undefined {
+  if (!text || typeof text !== "string") {
+    return undefined;
+  }
+
+  // Try to find JSON objects with confidence field
+  // Match patterns like: {"confidence": 0.85} or {"confidence": 0.85, ...}
+  const confidencePatterns = [
+    /"confidence"\s*:\s*([0-9]+\.?[0-9]*)/i,
+    /"confidence"\s*:\s*([0-9]+\.?[0-9]*)\s*[,}]/i,
+  ];
+
+  for (const pattern of confidencePatterns) {
+    const match = text.match(pattern);
+    if (match) {
+      const value = parseFloat(match[1]);
+      if (Number.isFinite(value) && value >= 0 && value <= 1) {
+        return value;
+      }
+      // Handle confidence as percentage (e.g., 85 instead of 0.85)
+      if (Number.isFinite(value) && value > 1 && value <= 100) {
+        return value / 100;
+      }
+    }
+  }
+
+  // Try to parse entire text as JSON
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object") {
+      // Check common field names
+      const confidenceFields = ["confidence", "certainty", "probability", "score"];
+      for (const field of confidenceFields) {
+        if (typeof parsed[field] === "number") {
+          const value = parsed[field];
+          if (value >= 0 && value <= 1) {
+            return value;
+          }
+          if (value > 1 && value <= 100) {
+            return value / 100;
+          }
+        }
+      }
+      // Check nested output structure
+      if (parsed.output && typeof parsed.output === "object") {
+        for (const field of confidenceFields) {
+          if (typeof parsed.output[field] === "number") {
+            const value = parsed.output[field];
+            if (value >= 0 && value <= 1) {
+              return value;
+            }
+            if (value > 1 && value <= 100) {
+              return value / 100;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Not valid JSON, continue
+  }
+
+  return undefined;
+}
 
 function isGatewayErrorShape(value: unknown): value is { code: string; message: string } {
   if (!value || typeof value !== "object") {
@@ -193,10 +266,10 @@ export const agentHandlers: GatewayRequestHandlers = {
       extraSystemPrompt?: string;
       idempotencyKey: string;
       timeout?: number;
-      bestEffortDeliver?: boolean;
       label?: string;
       spawnedBy?: string;
       inputProvenance?: InputProvenance;
+      bestEffortDeliver?: boolean;
     };
     const cfg = loadConfig();
     const idem = request.idempotencyKey;
@@ -217,11 +290,29 @@ export const agentHandlers: GatewayRequestHandlers = {
       });
       return;
     }
-    const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(request.attachments);
+    const normalizedAttachments =
+      request.attachments
+        ?.map((a) => ({
+          type: typeof a?.type === "string" ? a.type : undefined,
+          mimeType: typeof a?.mimeType === "string" ? a.mimeType : undefined,
+          fileName: typeof a?.fileName === "string" ? a.fileName : undefined,
+          content:
+            typeof a?.content === "string"
+              ? a.content
+              : ArrayBuffer.isView(a?.content)
+                ? Buffer.from(
+                    a.content.buffer,
+                    a.content.byteOffset,
+                    a.content.byteLength,
+                  ).toString("base64")
+                : undefined,
+        }))
+        .filter((a) => a.content) ?? [];
+
     const requestedBestEffortDeliver =
       typeof request.bestEffortDeliver === "boolean" ? request.bestEffortDeliver : undefined;
 
-    let message = (request.message ?? "").trim();
+    let message = request.message.trim();
     let images: Array<{ type: "image"; data: string; mimeType: string }> = [];
     if (normalizedAttachments.length > 0) {
       try {
@@ -235,6 +326,25 @@ export const agentHandlers: GatewayRequestHandlers = {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, String(err)));
         return;
       }
+    }
+
+    // RFC-A2A-RESPONSE-ROUTING: Parse skill_invocation for A2A response routing.
+    // Extract correlationId, returnTo from skill_invocation messages to route
+    // responses back to the caller session.
+    let skillInvocationCorrelationId: string | undefined;
+    let skillInvocationReturnTo: string | undefined;
+    try {
+      const parsed = JSON.parse(message);
+      if (parsed?.kind === "skill_invocation") {
+        if (typeof parsed.correlationId === "string" && parsed.correlationId.trim()) {
+          skillInvocationCorrelationId = parsed.correlationId.trim();
+        }
+        if (typeof parsed.returnTo === "string" && parsed.returnTo.trim()) {
+          skillInvocationReturnTo = parsed.returnTo.trim();
+        }
+      }
+    } catch {
+      // Not JSON or not skill_invocation - ignore
     }
 
     const isKnownGatewayChannel = (value: string): boolean => isGatewayMessageChannel(value);
@@ -403,7 +513,6 @@ export const agentHandlers: GatewayRequestHandlers = {
         providerOverride: entry?.providerOverride,
         label: labelValue,
         spawnedBy: spawnedByValue,
-        spawnDepth: entry?.spawnDepth,
         channel: entry?.channel ?? request.channel?.trim(),
         groupId: resolvedGroupId ?? entry?.groupId,
         groupChannel: resolvedGroupChannel ?? entry?.groupChannel,
@@ -459,7 +568,18 @@ export const agentHandlers: GatewayRequestHandlers = {
           bestEffortDeliver = true;
         }
       }
-      registerAgentRunContext(idem, { sessionKey: canonicalSessionKey });
+      // RFC-A2A-RESPONSE-ROUTING: Extract response routing from skill_invocation
+      const routing = extractSkillInvocationRouting(request.message);
+      if (routing) {
+        registerAgentRunContext(idem, {
+          sessionKey: canonicalSessionKey,
+          returnTo: routing.returnTo,
+          correlationId: routing.correlationId,
+          timeout: routing.timeout,
+        });
+      } else {
+        registerAgentRunContext(idem, { sessionKey: canonicalSessionKey });
+      }
     }
 
     const runId = idem;
@@ -514,36 +634,17 @@ export const agentHandlers: GatewayRequestHandlers = {
       turnSourceThreadId: explicitThreadId,
     });
 
-    let resolvedChannel = deliveryPlan.resolvedChannel;
-    let deliveryTargetMode = deliveryPlan.deliveryTargetMode;
-    let resolvedAccountId = deliveryPlan.resolvedAccountId;
+    const resolvedChannel = deliveryPlan.resolvedChannel;
+    const deliveryTargetMode = deliveryPlan.deliveryTargetMode;
+    const resolvedAccountId = deliveryPlan.resolvedAccountId;
     let resolvedTo = deliveryPlan.resolvedTo;
-    let effectivePlan = deliveryPlan;
-
-    if (wantsDelivery && resolvedChannel === INTERNAL_MESSAGE_CHANNEL) {
-      const cfgResolved = cfgForAgent ?? cfg;
-      try {
-        const selection = await resolveMessageChannelSelection({ cfg: cfgResolved });
-        resolvedChannel = selection.channel;
-        deliveryTargetMode = deliveryTargetMode ?? "implicit";
-        effectivePlan = {
-          ...deliveryPlan,
-          resolvedChannel,
-          deliveryTargetMode,
-          resolvedAccountId,
-        };
-      } catch (err) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, String(err)));
-        return;
-      }
-    }
 
     if (!resolvedTo && isDeliverableMessageChannel(resolvedChannel)) {
       const cfgResolved = cfgForAgent ?? cfg;
       const fallback = resolveAgentOutboundTarget({
         cfg: cfgResolved,
-        plan: effectivePlan,
-        targetMode: deliveryTargetMode ?? "implicit",
+        plan: deliveryPlan,
+        targetMode: "implicit",
         validateExplicitTarget: false,
       });
       if (fallback.resolvedTarget?.ok) {
@@ -574,7 +675,7 @@ export const agentHandlers: GatewayRequestHandlers = {
         ? INTERNAL_MESSAGE_CHANNEL
         : resolvedChannel);
 
-    const deliver = request.deliver === true && resolvedChannel !== INTERNAL_MESSAGE_CHANNEL;
+    const deliver = request.deliver === true && isDeliverableMessageChannel(resolvedChannel);
 
     const accepted = {
       runId,
@@ -639,6 +740,47 @@ export const agentHandlers: GatewayRequestHandlers = {
           ok: true,
           payload,
         });
+
+        // RFC-A2A-RESPONSE-ROUTING: Route response to returnTo session if this was a skill_invocation.
+        // This enables agent_call responses to flow back to the caller session via the gateway
+        // instead of going to a delivery channel.
+        if (skillInvocationReturnTo && skillInvocationCorrelationId) {
+          const payloads = result?.payloads ?? [];
+          const textContent = payloads
+            .map((p: { text?: string }) => p.text)
+            .filter(Boolean)
+            .join("\n");
+          // RFC-A2A-RESPONSE-ROUTING: Extract confidence from response if available
+          const extractedConfidence = extractConfidenceFromResponse(textContent);
+          const skillResponse = {
+            kind: "skill_response",
+            correlationId: skillInvocationCorrelationId,
+            returnToSessionKey: skillInvocationReturnTo,
+            output: textContent || result,
+            confidence: extractedConfidence ?? 0.5, // Default only if not extracted
+            status: "completed" as const,
+            timestamp: Date.now(),
+          };
+          // RFC-A2A-RESPONSE-ROUTING: Track extracted confidence for observability
+          if (extractedConfidence !== undefined) {
+            logVerbose?.(
+              `[A2A] Extracted confidence ${extractedConfidence} for correlationId=${skillInvocationCorrelationId}`,
+            );
+          }
+
+          // Store in the global responses map keyed by correlationId for later retrieval
+          context.skillResponses.set(skillInvocationCorrelationId, skillResponse);
+
+          // Store in session-scoped map for efficient session-level queries
+          const sessionResponses =
+            context.skillResponsesBySession.get(skillInvocationReturnTo) ?? [];
+          sessionResponses.push(skillResponse);
+          context.skillResponsesBySession.set(skillInvocationReturnTo, sessionResponses);
+
+          // Deliver to the returnTo session via gateway node messaging
+          context.nodeSendToSession(skillInvocationReturnTo, "skill_response", skillResponse);
+        }
+
         // Send a second res frame (same id) so TS clients with expectFinal can wait.
         // Swift clients will typically treat the first res as the result and ignore this.
         respond(true, payload, undefined, { runId });
@@ -656,6 +798,31 @@ export const agentHandlers: GatewayRequestHandlers = {
           payload,
           error,
         });
+
+        // RFC-A2A-RESPONSE-ROUTING: Route error to returnTo session if this was a skill_invocation.
+        if (skillInvocationReturnTo && skillInvocationCorrelationId) {
+          const skillResponse = {
+            kind: "skill_response",
+            correlationId: skillInvocationCorrelationId,
+            returnToSessionKey: skillInvocationReturnTo,
+            output: undefined,
+            error: String(err),
+            status: "error" as const,
+            timestamp: Date.now(),
+          };
+
+          // Store in the global responses map keyed by correlationId for later retrieval
+          context.skillResponses.set(skillInvocationCorrelationId, skillResponse);
+
+          // Store in session-scoped map for efficient session-level queries
+          const sessionResponses =
+            context.skillResponsesBySession.get(skillInvocationReturnTo) ?? [];
+          sessionResponses.push(skillResponse);
+          context.skillResponsesBySession.set(skillInvocationReturnTo, sessionResponses);
+
+          context.nodeSendToSession(skillInvocationReturnTo, "skill_response", skillResponse);
+        }
+
         respond(false, payload, error, {
           runId,
           error: formatForLog(err),
@@ -679,19 +846,19 @@ export const agentHandlers: GatewayRequestHandlers = {
     const p = params;
     const agentIdRaw = typeof p.agentId === "string" ? p.agentId.trim() : "";
     const sessionKeyRaw = typeof p.sessionKey === "string" ? p.sessionKey.trim() : "";
+    if (sessionKeyRaw && classifySessionKeyShape(sessionKeyRaw) === "malformed_agent") {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          `invalid agent.identity.get params: malformed session key "${sessionKeyRaw}"`,
+        ),
+      );
+      return;
+    }
     let agentId = agentIdRaw ? normalizeAgentId(agentIdRaw) : undefined;
     if (sessionKeyRaw) {
-      if (classifySessionKeyShape(sessionKeyRaw) === "malformed_agent") {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            `invalid agent.identity.get params: malformed session key "${sessionKeyRaw}"`,
-          ),
-        );
-        return;
-      }
       const resolved = resolveAgentIdFromSessionKey(sessionKeyRaw);
       if (agentId && resolved !== agentId) {
         respond(
@@ -729,7 +896,7 @@ export const agentHandlers: GatewayRequestHandlers = {
       return;
     }
     const p = params;
-    const runId = (p.runId ?? "").trim();
+    const runId = p.runId.trim();
     const timeoutMs =
       typeof p.timeoutMs === "number" && Number.isFinite(p.timeoutMs)
         ? Math.max(0, Math.floor(p.timeoutMs))
