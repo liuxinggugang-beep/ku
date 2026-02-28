@@ -21,6 +21,14 @@ function resolveFileLockPathForTest(targetPath: string): string {
   return path.join(tmpdir(), "openclaw-workspace-locks", `${digest}.lock`);
 }
 
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 describe("workspace lock manager", () => {
   beforeAll(async () => {
     fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-workspace-locks-"));
@@ -111,6 +119,39 @@ describe("workspace lock manager", () => {
     expect(Date.parse(after.expiresAt)).toBeGreaterThan(Date.parse(before.expiresAt));
 
     await lock.release();
+  });
+
+  it("does not recreate lock file when refresh races with release", async () => {
+    const dir = await makeCaseDir();
+    const target = path.join(dir, "refresh-race.json");
+
+    const lock = await acquireWorkspaceLock(target, {
+      kind: "file",
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      ttlMs: 5_000,
+    });
+
+    const openGate = deferred();
+    const realOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const [filePath, flags] = args;
+      if (String(filePath) === lock.lockPath && flags === "r+") {
+        await openGate.promise;
+      }
+      return await realOpen(...args);
+    });
+
+    try {
+      const refreshPromise = lock.refresh();
+      await lock.release();
+      openGate.resolve();
+      await refreshPromise;
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    await expect(fs.stat(lock.lockPath)).rejects.toBeTruthy();
   });
 
   it("reclaims expired live-pid locks that lack ownerId metadata", async () => {

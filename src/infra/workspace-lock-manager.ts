@@ -205,12 +205,29 @@ async function refreshLock(mapKey: string, ttlMs: number): Promise<void> {
   if (!lockOwnedByThisProcess) {
     return;
   }
+
+  // Re-check ownership after async reads to avoid a refresh that races with release().
+  const stillHeld = HELD_WORKSPACE_LOCKS.get(mapKey);
+  if (!stillHeld || stillHeld.ownerId !== held.ownerId || stillHeld.lockPath !== held.lockPath) {
+    return;
+  }
+
   const now = Date.now();
   const refreshed: LockPayload = {
     ...payload,
     expiresAt: new Date(now + ttlMs).toISOString(),
   };
-  await fs.writeFile(held.lockPath, JSON.stringify(refreshed), "utf8").catch(() => undefined);
+
+  const lockHandle = await fs.open(held.lockPath, "r+").catch(() => null);
+  if (!lockHandle) {
+    return;
+  }
+  try {
+    await lockHandle.truncate(0);
+    await lockHandle.writeFile(JSON.stringify(refreshed), "utf8");
+  } finally {
+    await lockHandle.close().catch(() => undefined);
+  }
 }
 
 async function releaseLock(mapKey: string): Promise<void> {
