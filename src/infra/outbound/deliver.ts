@@ -34,6 +34,7 @@ import type { OutboundIdentity } from "./identity.js";
 import type { NormalizedOutboundPayload } from "./payloads.js";
 import { normalizeReplyPayloadsForDelivery } from "./payloads.js";
 import type { OutboundSessionContext } from "./session-context.js";
+import { isOutboundSuppressed } from "./suppress-outbound.js";
 import type { OutboundChannel } from "./targets.js";
 
 export type { NormalizedOutboundPayload } from "./payloads.js";
@@ -232,6 +233,14 @@ export async function deliverOutboundPayloads(
   params: DeliverOutboundPayloadsParams,
 ): Promise<OutboundDeliveryResult[]> {
   const { channel, to, payloads } = params;
+
+  if (isOutboundSuppressed({ cfg: params.cfg, channel, accountId: params.accountId })) {
+    const detail =
+      `[suppressOutbound] Blocked ${payloads.length} outbound payload(s) → ${channel}/${to}` +
+      (params.accountId ? ` (account: ${params.accountId})` : "");
+    console.warn(detail);
+    throw new Error(detail);
+  }
 
   // Write-ahead delivery queue: persist before sending, remove after success.
   const queueId = params.skipQueue

@@ -215,6 +215,7 @@ export const TelegramAccountSchemaBase = z
     linkPreview: z.boolean().optional(),
     responsePrefix: z.string().optional(),
     ackReaction: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict();
 
@@ -514,6 +515,7 @@ export const DiscordAccountSchema = z
       .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)])
       .optional(),
     activityUrl: z.string().url().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -686,6 +688,7 @@ export const GoogleChatAccountSchema = z
     dm: GoogleChatDmSchema.optional(),
     typingIndicator: z.enum(["none", "message", "reaction"]).optional(),
     responsePrefix: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict();
 
@@ -802,6 +805,7 @@ export const SlackAccountSchema = z
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
     ackReaction: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict()
   .superRefine((value) => {
@@ -935,6 +939,7 @@ export const SignalAccountSchemaBase = z
     reactionLevel: z.enum(["off", "ack", "minimal", "extensive"]).optional(),
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict();
 
@@ -1047,6 +1052,7 @@ export const IrcAccountSchemaBase = z
     mediaMaxMb: z.number().positive().optional(),
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict();
 
@@ -1173,6 +1179,7 @@ export const IMessageAccountSchemaBase = z
       .optional(),
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict();
 
@@ -1283,6 +1290,7 @@ export const BlueBubblesAccountSchemaBase = z
     groups: z.record(z.string(), BlueBubblesGroupConfigSchema.optional()).optional(),
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict();
 
@@ -1398,6 +1406,7 @@ export const MSTeamsConfigSchema = z
     sharePointSiteId: z.string().optional(),
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
+    suppressOutbound: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

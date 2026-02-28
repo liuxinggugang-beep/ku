@@ -1,10 +1,11 @@
 import { type Bot, GrammyError, InputFile } from "grammy";
 import { chunkMarkdownTextWithMode, type ChunkMode } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
-import type { ReplyToMode } from "../../config/config.js";
+import type { OpenClawConfig, ReplyToMode } from "../../config/config.js";
 import type { MarkdownTableMode } from "../../config/types.base.js";
 import { danger, logVerbose, warn } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isOutboundSuppressed } from "../../infra/outbound/suppress-outbound.js";
 import { retryAsync } from "../../infra/retry.js";
 import { mediaKindFromMime } from "../../media/constants.js";
 import { fetchRemoteMedia } from "../../media/fetch.js";
@@ -61,7 +62,16 @@ export async function deliverReplies(params: {
   linkPreview?: boolean;
   /** Optional quote text for Telegram reply_parameters. */
   replyQuoteText?: string;
+  cfg?: OpenClawConfig;
+  accountId?: string;
 }): Promise<{ delivered: boolean }> {
+  if (
+    params.cfg &&
+    isOutboundSuppressed({ cfg: params.cfg, channel: "telegram", accountId: params.accountId })
+  ) {
+    logVerbose(`[suppressOutbound] Blocked Telegram reply to chat ${params.chatId}`);
+    return { delivered: false };
+  }
   const {
     replies,
     chatId,
