@@ -226,14 +226,9 @@ async function refreshLock(mapKey: string, ttlMs: number): Promise<void> {
     await lockHandle.truncate(0);
     await lockHandle.writeFile(JSON.stringify(refreshed), "utf8");
   } catch {
-    const currentHeld = HELD_WORKSPACE_LOCKS.get(mapKey);
-    if (
-      currentHeld &&
-      currentHeld.ownerId === held.ownerId &&
-      currentHeld.lockPath === held.lockPath
-    ) {
-      await fs.rm(held.lockPath, { force: true }).catch(() => undefined);
-    }
+    // Keep the existing lock artifact on refresh failures; dropping it mid-critical-section
+    // can allow another contender to enter while the current owner is still running.
+    return;
   } finally {
     await lockHandle.close().catch(() => undefined);
   }

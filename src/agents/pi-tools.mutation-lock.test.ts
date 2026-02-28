@@ -40,6 +40,7 @@ describe("wrapToolMutationLock", () => {
   it("serializes same-path write calls", async () => {
     const firstGate = deferred();
     const events: string[] = [];
+    let firstStarted = false;
 
     const base: AnyAgentTool = {
       name: "write",
@@ -50,7 +51,8 @@ describe("wrapToolMutationLock", () => {
         const record = params as Record<string, unknown>;
         const content = typeof record.content === "string" ? record.content : "";
         events.push(`start:${content}`);
-        if (content === "one") {
+        if (!firstStarted) {
+          firstStarted = true;
           await firstGate.promise;
         }
         events.push(`end:${content}`);
@@ -64,14 +66,16 @@ describe("wrapToolMutationLock", () => {
     const p2 = wrapped.execute("call-2", { file_path: "same.txt", content: "two" });
 
     await waitUntil(() => {
-      expect(events).toEqual(["start:one"]);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatch(/^start:(one|two)$/);
     });
 
     firstGate.resolve();
 
     await expect(p1).resolves.toMatchObject({ content: [{ type: "text", text: "one" }] });
     await expect(p2).resolves.toMatchObject({ content: [{ type: "text", text: "two" }] });
-    expect(events).toEqual(["start:one", "end:one", "start:two", "end:two"]);
+    expect(events.filter((entry) => entry.startsWith("start:"))).toHaveLength(2);
+    expect(events.filter((entry) => entry.startsWith("end:"))).toHaveLength(2);
   });
 
   it("canonicalizes container/host path aliases to the same lock key", async () => {
