@@ -72,6 +72,12 @@ const ptySessions = new Map<string, PtySession>();
 /** Guard against concurrent pty.spawn for the same connId. */
 const ptySpawning = new Set<string>();
 
+/**
+ * ConnIds whose connection closed while a spawn was in-flight.
+ * Checked after the async gap so we can immediately kill the orphan.
+ */
+const ptyCancelled = new Set<string>();
+
 const MAX_PTY_SESSIONS = 8;
 const PTY_DATA_EVENT = "pty.data";
 const PTY_EXIT_EVENT = "pty.exit";
@@ -133,6 +139,11 @@ export function cleanupPtySessions(): void {
 
 export function cleanupPtyForConn(connId: string): void {
   destroySession(connId);
+  // If a spawn is in-flight for this connId, mark it cancelled so
+  // ptySpawnInner will kill the child as soon as the async gap resolves.
+  if (ptySpawning.has(connId)) {
+    ptyCancelled.add(connId);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +172,12 @@ async function ptySpawnInner(
     return;
   }
 
+  // Connection closed while we were loading the native module — abort early.
+  if (ptyCancelled.has(connId)) {
+    respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "connection closed during spawn"));
+    return;
+  }
+
   const shell = getDefaultShell();
   const env: Record<string, string> = {
     ...Object.fromEntries(
@@ -174,6 +191,23 @@ async function ptySpawnInner(
 
   try {
     const pty = spawnPty(shell, [], { name: "xterm-256color", cols, rows, cwd, env });
+
+    // Connection closed while the synchronous spawn was running — kill
+    // the child immediately so it doesn't become an unmanaged orphan.
+    if (ptyCancelled.has(connId)) {
+      try {
+        pty.kill();
+      } catch {
+        // best-effort
+      }
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.UNAVAILABLE, "connection closed during spawn"),
+      );
+      return;
+    }
+
     const session: PtySession = { pty, connId, createdAt: Date.now() };
     ptySessions.set(connId, session);
 
@@ -342,8 +376,10 @@ export const shellHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    // Enforce limit
-    if (ptySessions.size >= MAX_PTY_SESSIONS && !ptySessions.has(connId)) {
+    // Enforce limit — count in-flight spawns so concurrent requests from
+    // different connIds cannot collectively exceed the cap across the async gap.
+    const effectiveCount = ptySessions.size + ptySpawning.size;
+    if (effectiveCount >= MAX_PTY_SESSIONS && !ptySessions.has(connId)) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "too many PTY sessions"));
       return;
     }
@@ -356,6 +392,7 @@ export const shellHandlers: GatewayRequestHandlers = {
       await ptySpawnInner(connId, params as PtySpawnParams, context, respond);
     } finally {
       ptySpawning.delete(connId);
+      ptyCancelled.delete(connId);
     }
   },
 
