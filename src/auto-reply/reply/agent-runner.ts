@@ -42,6 +42,7 @@ import { buildReplyPayloads } from "./agent-runner-payloads.js";
 import { appendUsageLine, formatResponseUsageLine } from "./agent-runner-utils.js";
 import { createAudioAsVoiceBuffer, createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import { resolveEffectiveBlockStreamingConfig } from "./block-streaming.js";
+import { checkFallbackNotification } from "./fallback-notify.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import { resolveOriginMessageProvider, resolveOriginMessageTo } from "./origin-routing.js";
 import { readPostCompactionContext } from "./post-compaction-context.js";
@@ -396,7 +397,7 @@ export async function runReplyAgent(params: {
       runResult,
       fallbackProvider,
       fallbackModel,
-      fallbackAttempts,
+      fallbackAttempts = [],
       directlySentBlockKeys,
     } = runOutcome;
     let { didLogHeartbeatStrip, autoCompactionCompleted } = runOutcome;
@@ -704,6 +705,18 @@ export async function runReplyAgent(params: {
     }
     if (verboseNotices.length > 0) {
       finalPayloads = [...verboseNotices, ...finalPayloads];
+    }
+    // Notify user when a fallback model was used instead of the primary (once per failover event)
+    const fallbackNotice = checkFallbackNotification({
+      sessionKey,
+      originalProvider: followupRun.run.provider,
+      originalModel: followupRun.run.model,
+      usedProvider: fallbackProvider ?? followupRun.run.provider,
+      usedModel: fallbackModel ?? followupRun.run.model,
+      attempts: fallbackAttempts,
+    });
+    if (fallbackNotice) {
+      finalPayloads = [{ text: fallbackNotice }, ...finalPayloads];
     }
     if (responseUsageLine) {
       finalPayloads = appendUsageLine(finalPayloads, responseUsageLine);
