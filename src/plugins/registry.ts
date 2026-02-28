@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ChannelDock } from "../channels/dock.js";
@@ -522,166 +521,17 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
         resetCooldownMap.set(trimmedKey, now);
 
         try {
-          // Lazy imports to avoid circular dependency at module load time
-          const { loadConfig } = await import("../config/config.js");
-          const { snapshotSessionOrigin, updateSessionStore } =
-            await import("../config/sessions.js");
-          const { archiveSessionTranscripts, loadSessionEntry, resolveGatewaySessionStoreTarget } =
-            await import("../gateway/session-utils.js");
-          const { createInternalHookEvent, triggerInternalHook } =
-            await import("../hooks/internal-hooks.js");
-          const { clearBootstrapSnapshot } = await import("../agents/bootstrap-cache.js");
-          const { abortEmbeddedPiRun, waitForEmbeddedPiRunEnd } =
-            await import("../agents/pi-embedded.js");
-          const { stopSubagentsForRequester } = await import("../auto-reply/reply/abort.js");
-          const { clearSessionQueues } = await import("../auto-reply/reply/queue.js");
-          const { isSubagentSessionKey } = await import("../routing/session-key.js");
-          const { unbindThreadBindingsBySessionKey } =
-            await import("../discord/monitor/thread-bindings.js");
-          const { getGlobalHookRunner } = await import("./hook-runner-global.js");
-
-          const cfg = loadConfig();
-          const target = resolveGatewaySessionStoreTarget({ cfg, key: trimmedKey });
-          const { entry, legacyKey, canonicalKey } = loadSessionEntry(trimmedKey);
-          const hadExistingEntry = Boolean(entry);
-          const commandReason = reason === "reset" ? "reset" : "new";
-
-          // Fire internal hooks (before_reset, etc.)
-          const hookEvent = createInternalHookEvent(
-            "command",
-            commandReason,
-            target.canonicalKey ?? trimmedKey,
-            {
-              sessionEntry: entry,
-              previousSessionEntry: entry,
-              commandSource: `plugin:${record.id}`,
-              cfg,
-            },
-          );
-          await triggerInternalHook(hookEvent);
-
-          // Runtime cleanup
-          const sessionId = entry?.sessionId;
-          if (sessionId) {
-            const queueKeys = new Set<string>(target.storeKeys);
-            queueKeys.add(target.canonicalKey);
-            queueKeys.add(sessionId);
-            clearSessionQueues([...queueKeys]);
-            clearBootstrapSnapshot(target.canonicalKey);
-            stopSubagentsForRequester({ cfg, requesterSessionKey: target.canonicalKey });
-            abortEmbeddedPiRun(sessionId);
-            const ended = await waitForEmbeddedPiRunEnd(sessionId, 15_000);
-            if (!ended) {
-              return {
-                ok: false,
-                key: trimmedKey,
-                error: "Session is still active; try again in a moment.",
-              };
-            }
-          }
-
-          // ACP cleanup (if applicable)
-          if (entry?.acp) {
-            try {
-              const { getAcpSessionManager } = await import("../acp/control-plane/manager.js");
-              const acpManager = getAcpSessionManager();
-              try {
-                await acpManager.cancelSession({
-                  cfg,
-                  sessionKey: legacyKey ?? canonicalKey ?? target.canonicalKey ?? trimmedKey,
-                  reason: "session-reset",
-                });
-              } catch {
-                /* best effort */
-              }
-              try {
-                await acpManager.closeSession({
-                  cfg,
-                  sessionKey: legacyKey ?? canonicalKey ?? target.canonicalKey ?? trimmedKey,
-                  reason: "session-reset",
-                  requireAcpSession: false,
-                  allowBackendUnavailable: true,
-                });
-              } catch {
-                /* best effort */
-              }
-            } catch {
-              /* best effort — ACP module may not be available */
-            }
-          }
-
-          // Mint new session
-          let oldSessionId: string | undefined;
-          let oldSessionFile: string | undefined;
-          const next = await updateSessionStore(target.storePath, (store) => {
-            const primaryKey = target.canonicalKey;
-            const existing = store[primaryKey];
-            oldSessionId = existing?.sessionId;
-            oldSessionFile = existing?.sessionFile;
-            const ts = Date.now();
-            const nextEntry = {
-              sessionId: randomUUID(),
-              updatedAt: ts,
-              systemSent: false,
-              abortedLastRun: false,
-              thinkingLevel: existing?.thinkingLevel,
-              verboseLevel: existing?.verboseLevel,
-              reasoningLevel: existing?.reasoningLevel,
-              responseUsage: existing?.responseUsage,
-              model: existing?.model,
-              modelProvider: existing?.modelProvider,
-              contextTokens: existing?.contextTokens,
-              sendPolicy: existing?.sendPolicy,
-              label: existing?.label,
-              origin: snapshotSessionOrigin(existing),
-              lastChannel: existing?.lastChannel,
-              lastTo: existing?.lastTo,
-              skillsSnapshot: existing?.skillsSnapshot,
-              inputTokens: 0,
-              outputTokens: 0,
-              totalTokens: 0,
-              totalTokensFresh: true,
-            };
-            store[primaryKey] = nextEntry;
-            return nextEntry;
+          // Lazy import to avoid circular dependency at module load time
+          const { resetSessionByKey } = await import("../gateway/session-ops.js");
+          const result = await resetSessionByKey({
+            key: trimmedKey,
+            reason,
+            commandSource: `plugin:${record.id}`,
           });
-
-          // Archive old transcripts
-          archiveSessionTranscripts({
-            sessionId: oldSessionId ?? "",
-            storePath: target.storePath,
-            sessionFile: oldSessionFile,
-            agentId: target.agentId,
-            reason: "reset",
-          });
-
-          // Emit lifecycle event (unbind thread bindings + subagent_ended hooks)
-          if (hadExistingEntry) {
-            const targetKind = isSubagentSessionKey(target.canonicalKey) ? "subagent" : "acp";
-            unbindThreadBindingsBySessionKey({
-              targetSessionKey: target.canonicalKey,
-              targetKind,
-              reason: "session-reset",
-              sendFarewell: true,
-            });
-            const hookRunner = getGlobalHookRunner();
-            if (hookRunner?.hasHooks("subagent_ended")) {
-              await hookRunner.runSubagentEnded(
-                {
-                  targetSessionKey: target.canonicalKey,
-                  targetKind,
-                  reason: "session-reset",
-                  sendFarewell: true,
-                  outcome: "reset",
-                },
-                {
-                  childSessionKey: target.canonicalKey,
-                },
-              );
-            }
+          if (result.ok) {
+            return { ok: true, key: result.key, sessionId: result.entry.sessionId };
           }
-
-          return { ok: true, key: target.canonicalKey, sessionId: next.sessionId };
+          return { ok: false, key: result.key, error: result.error };
         } catch (err) {
           return { ok: false, key: trimmedKey, error: String(err) };
         }
