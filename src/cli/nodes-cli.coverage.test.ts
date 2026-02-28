@@ -148,7 +148,7 @@ describe("nodes-cli coverage", () => {
     randomIdempotencyKey.mockClear();
   });
 
-  it("invokes system.run with parsed params", async () => {
+  it("invokes system.run with parsed params (positional args shell-wrapped)", async () => {
     const invoke = await runNodesCommand([
       "nodes",
       "run",
@@ -167,12 +167,14 @@ describe("nodes-cli coverage", () => {
       "hi",
     ]);
 
+    // Positional args are joined into a raw command and shell-wrapped,
+    // matching the --raw behavior so output is returned by default.
     expect(invoke).toBeTruthy();
     expect(invoke?.params?.idempotencyKey).toBe("rk_test");
     expect(invoke?.params?.command).toBe("system.run");
     expect(invoke?.params?.params).toEqual({
-      command: ["echo", "hi"],
-      rawCommand: null,
+      command: ["/bin/sh", "-lc", "echo hi"],
+      rawCommand: "echo hi",
       cwd: "/tmp",
       env: { FOO: "bar" },
       timeoutMs: 1200,
@@ -184,12 +186,12 @@ describe("nodes-cli coverage", () => {
     });
     expect(invoke?.params?.timeoutMs).toBe(5000);
     const approval = getApprovalRequestCall();
-    expect(approval?.params?.["commandArgv"]).toEqual(["echo", "hi"]);
+    expect(approval?.params?.["commandArgv"]).toEqual(["/bin/sh", "-lc", "echo hi"]);
     expect(approval?.params?.["systemRunPlanV2"]).toEqual({
       version: 2,
-      argv: ["echo", "hi"],
+      argv: ["/bin/sh", "-lc", "echo hi"],
       cwd: "/tmp",
-      rawCommand: null,
+      rawCommand: "echo hi",
       agentId: "main",
       sessionKey: null,
     });
