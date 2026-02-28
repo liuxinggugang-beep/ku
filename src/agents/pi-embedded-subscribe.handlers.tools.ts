@@ -377,6 +377,28 @@ export async function handleToolExecutionEnd(
     }
   }
 
+  // Track media emitted via tool results (e.g. tts, browser) so that
+  // filterMessagingToolMediaDuplicates can strip duplicates from reply payloads.
+  // Only track when the delivery path is actually active:
+  // - skip errors and messaging sends (handled above)
+  // - gate on onToolResult presence: media is only delivered when the callback
+  //   exists; without it, tracking would cause the final reply's only media
+  //   attachment to be incorrectly stripped as a duplicate.
+  if (
+    !isToolError &&
+    !isMessagingSend &&
+    ctx.params.onToolResult
+  ) {
+    const emittedMediaUrls = filterToolResultMediaUrls(
+      toolName,
+      extractToolResultMediaPaths(result),
+    );
+    if (emittedMediaUrls.length > 0) {
+      ctx.state.messagingToolSentMediaUrls.push(...emittedMediaUrls);
+      ctx.trimMessagingToolSent();
+    }
+  }
+
   // Track committed reminders only when cron.add completed successfully.
   if (!isToolError && toolName === "cron" && isCronAddAction(startData?.args)) {
     ctx.state.successfulCronAdds += 1;

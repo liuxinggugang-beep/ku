@@ -306,6 +306,157 @@ describe("messaging tool media URL tracking", () => {
     expect(ctx.state.messagingToolSentMediaUrls).not.toContain("file:///img-0.jpg");
   });
 
+  it("tracks tts tool result media for deduplication", async () => {
+    const { ctx } = createTestContext();
+    // onToolResult must be present for media to be tracked (delivery path active).
+    ctx.params.onToolResult = vi.fn();
+
+    const startEvt: ToolExecutionStartEvent = {
+      type: "tool_execution_start",
+      toolName: "tts",
+      toolCallId: "tool-tts-1",
+      args: { text: "Hello world" },
+    };
+    await handleToolExecutionStart(ctx, startEvt);
+
+    const endEvt: ToolExecutionEndEvent = {
+      type: "tool_execution_end",
+      toolName: "tts",
+      toolCallId: "tool-tts-1",
+      isError: false,
+      result: {
+        content: [{ type: "text", text: "[[audio_as_voice]]\nMEDIA:/tmp/tts-audio.ogg" }],
+        details: { audioPath: "/tmp/tts-audio.ogg", provider: "openai" },
+      },
+    };
+    await handleToolExecutionEnd(ctx, endEvt);
+
+    expect(ctx.state.messagingToolSentMediaUrls).toContain("/tmp/tts-audio.ogg");
+  });
+
+  it("does not track non-messaging tool media on error", async () => {
+    const { ctx } = createTestContext();
+
+    const startEvt: ToolExecutionStartEvent = {
+      type: "tool_execution_start",
+      toolName: "tts",
+      toolCallId: "tool-tts-err",
+      args: { text: "Hello world" },
+    };
+    await handleToolExecutionStart(ctx, startEvt);
+
+    const endEvt: ToolExecutionEndEvent = {
+      type: "tool_execution_end",
+      toolName: "tts",
+      toolCallId: "tool-tts-err",
+      isError: true,
+      result: {
+        content: [{ type: "text", text: "MEDIA:/tmp/tts-audio.ogg" }],
+        details: { error: "TTS failed" },
+      },
+    };
+    await handleToolExecutionEnd(ctx, endEvt);
+
+    expect(ctx.state.messagingToolSentMediaUrls).toHaveLength(0);
+  });
+
+  it("tracks browser tool MEDIA: result for deduplication", async () => {
+    const { ctx } = createTestContext();
+    // onToolResult must be present for media to be tracked (delivery path active).
+    ctx.params.onToolResult = vi.fn();
+
+    const startEvt: ToolExecutionStartEvent = {
+      type: "tool_execution_start",
+      toolName: "browser",
+      toolCallId: "tool-br-1",
+      args: { action: "screenshot" },
+    };
+    await handleToolExecutionStart(ctx, startEvt);
+
+    const endEvt: ToolExecutionEndEvent = {
+      type: "tool_execution_end",
+      toolName: "browser",
+      toolCallId: "tool-br-1",
+      isError: false,
+      result: {
+        content: [
+          { type: "text", text: "MEDIA:/tmp/screenshot.png" },
+          { type: "image", data: "base64", mimeType: "image/png" },
+        ],
+        details: { path: "/tmp/screenshot.png" },
+      },
+    };
+    await handleToolExecutionEnd(ctx, endEvt);
+
+    expect(ctx.state.messagingToolSentMediaUrls).toContain("/tmp/screenshot.png");
+  });
+
+  it("does not track non-messaging tool media when onToolResult is absent (follow-up runs)", async () => {
+    const { ctx } = createTestContext();
+    // createTestContext sets onToolResult to undefined, simulating follow-up runs
+    // where runEmbeddedPiAgent is invoked without onToolResult.
+    expect(ctx.params.onToolResult).toBeUndefined();
+
+    const startEvt: ToolExecutionStartEvent = {
+      type: "tool_execution_start",
+      toolName: "browser",
+      toolCallId: "tool-br-no-cb",
+      args: { action: "screenshot" },
+    };
+    await handleToolExecutionStart(ctx, startEvt);
+
+    const endEvt: ToolExecutionEndEvent = {
+      type: "tool_execution_end",
+      toolName: "browser",
+      toolCallId: "tool-br-no-cb",
+      isError: false,
+      result: {
+        content: [
+          { type: "text", text: "MEDIA:/tmp/screenshot.png" },
+          { type: "image", data: "base64", mimeType: "image/png" },
+        ],
+        details: { path: "/tmp/screenshot.png" },
+      },
+    };
+    await handleToolExecutionEnd(ctx, endEvt);
+
+    // Media should NOT be tracked because without onToolResult the media is never
+    // delivered to the user; tracking it would cause the final reply's media
+    // attachment to be incorrectly stripped as a duplicate.
+    expect(ctx.state.messagingToolSentMediaUrls).toHaveLength(0);
+  });
+
+  it("does not track non-messaging tool media when shouldEmitToolOutput is true (verbose=full)", async () => {
+    const { ctx } = createTestContext();
+    // Simulate verbose=full mode where tool output is fenced and MEDIA: directives
+    // are skipped by splitMediaFromOutput, so media is never actually delivered.
+    ctx.shouldEmitToolOutput = () => true;
+
+    const startEvt: ToolExecutionStartEvent = {
+      type: "tool_execution_start",
+      toolName: "tts",
+      toolCallId: "tool-tts-verbose",
+      args: { text: "Hello world" },
+    };
+    await handleToolExecutionStart(ctx, startEvt);
+
+    const endEvt: ToolExecutionEndEvent = {
+      type: "tool_execution_end",
+      toolName: "tts",
+      toolCallId: "tool-tts-verbose",
+      isError: false,
+      result: {
+        content: [{ type: "text", text: "[[audio_as_voice]]\nMEDIA:/tmp/tts-audio.ogg" }],
+        details: { audioPath: "/tmp/tts-audio.ogg", provider: "openai" },
+      },
+    };
+    await handleToolExecutionEnd(ctx, endEvt);
+
+    // Media should NOT be tracked because in verbose mode the output is wrapped
+    // in fenced blocks where MEDIA: directives are skipped.
+    expect(ctx.state.messagingToolSentMediaUrls).toHaveLength(0);
+  });
+
   it("discards pending media URL on tool error", async () => {
     const { ctx } = createTestContext();
 
