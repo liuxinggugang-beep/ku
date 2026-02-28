@@ -12,6 +12,7 @@ import {
   resolveDiscordEmbedText,
   resolveDiscordMessageChannelId,
 } from "./message-utils.js";
+import { DEFAULT_DISCORD_THREAD_AUTO_ARCHIVE_DURATION } from "./thread-bindings.config.js";
 
 export type DiscordThreadChannel = {
   id: string;
@@ -314,6 +315,8 @@ export async function resolveDiscordAutoThreadReplyPlan(params: {
   replyToMode: ReplyToMode;
   agentId: string;
   channel: string;
+  /** Auto-archive duration in minutes; resolved from config by the caller. */
+  autoArchiveDuration?: number;
 }): Promise<DiscordAutoThreadReplyPlan> {
   const messageChannelId = (
     params.messageChannelId ||
@@ -334,6 +337,7 @@ export async function resolveDiscordAutoThreadReplyPlan(params: {
     channelType: params.channelType,
     baseText: params.baseText,
     combinedBody: params.combinedBody,
+    autoArchiveDuration: params.autoArchiveDuration,
   });
   const deliveryPlan = resolveDiscordReplyDeliveryPlan({
     replyTarget: originalReplyTarget,
@@ -363,6 +367,8 @@ export async function maybeCreateDiscordAutoThread(params: {
   channelType?: ChannelType;
   baseText: string;
   combinedBody: string;
+  /** Auto-archive duration in minutes; falls back to the 10080 default if omitted. */
+  autoArchiveDuration?: number;
 }): Promise<string | undefined> {
   if (!params.isGuildMessage) {
     return undefined;
@@ -402,7 +408,8 @@ export async function maybeCreateDiscordAutoThread(params: {
       {
         body: {
           name: threadName,
-          auto_archive_duration: 60,
+          auto_archive_duration:
+            params.autoArchiveDuration ?? DEFAULT_DISCORD_THREAD_AUTO_ARCHIVE_DURATION,
         },
       },
     )) as { id?: string };

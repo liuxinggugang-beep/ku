@@ -48,6 +48,7 @@ import {
 } from "./message-utils.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { deliverDiscordReply } from "./reply-delivery.js";
+import { resolveDiscordThreadAutoArchiveDuration } from "./thread-bindings.config.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
 import { sendTyping } from "./typing.js";
 
@@ -308,6 +309,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     replyToMode,
     agentId: route.agentId,
     channel: route.channel,
+    autoArchiveDuration: resolveDiscordThreadAutoArchiveDuration({ cfg, accountId }),
   });
   const deliverTarget = replyPlan.deliverTarget;
   const replyTarget = replyPlan.replyTarget;
