@@ -1,3 +1,4 @@
+import net from "node:net";
 import path from "node:path";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { getActiveEmbeddedRunCount } from "../agents/pi-embedded-runner/runs.js";
@@ -29,6 +30,7 @@ import {
 import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import { logAcceptedEnvOption } from "../infra/env.js";
 import { createExecApprovalForwarder } from "../infra/exec-approval-forwarder.js";
+import { GatewayLockError } from "../infra/gateway-lock.js";
 import { onHeartbeatEvent } from "../infra/heartbeat-events.js";
 import { startHeartbeatRunner, type HeartbeatRunner } from "../infra/heartbeat-runner.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
@@ -195,6 +197,68 @@ export async function startGatewayServer(
   port = 18789,
   opts: GatewayServerOptions = {},
 ): Promise<GatewayServer> {
+  // Fast preflight: check port availability before any heavy initialization.
+  // Honors CLI overrides (opts.host / opts.bind) first, then falls back to the
+  // config file for the bind mode so the probe targets the same address the
+  // gateway will actually use.
+  {
+    let preflightHost: string | null = opts.host ?? null;
+    if (!preflightHost) {
+      // CLI --bind flag takes priority over config file for the bind mode,
+      // but we always need the config snapshot for custom bind hosts since
+      // the CLI passes only --bind custom without the actual address.
+      let bindMode = opts.bind;
+      let customBindHost: string | undefined;
+      try {
+        const snap = await readConfigFileSnapshot();
+        // Read bind mode even from invalid snapshots — the gateway.bind
+        // field is a literal string unaffected by ${ENV} substitution, so
+        // it is usable even when other config values failed validation.
+        if (!bindMode) {
+          bindMode = snap.config.gateway?.bind;
+        }
+        customBindHost = snap.config.gateway?.customBindHost;
+      } catch {
+        // Config unreadable — fall back to loopback probe.
+      }
+      const mode = bindMode ?? "loopback";
+      if (mode === "custom" && customBindHost) {
+        preflightHost = customBindHost;
+      } else if (mode === "lan") {
+        preflightHost = "0.0.0.0";
+      } else if (mode === "tailnet") {
+        // Tailnet IP requires network discovery that defeats the purpose of
+        // a cheap preflight. Skip the probe — the real bind will surface the
+        // conflict later with full context.
+        preflightHost = null;
+      } else {
+        preflightHost = "127.0.0.1";
+      }
+    }
+    if (preflightHost) {
+      const probeHost = preflightHost;
+      await new Promise<void>((resolve, reject) => {
+        const probe = net.createServer();
+        probe.once("error", (err: NodeJS.ErrnoException) => {
+          if (err.code === "EADDRINUSE") {
+            reject(
+              new GatewayLockError(
+                `another gateway instance is already listening on ws://${probeHost}:${port}`,
+                err,
+              ),
+            );
+          } else {
+            resolve();
+          }
+        });
+        probe.once("listening", () => {
+          probe.close(() => resolve());
+        });
+        probe.listen(port, probeHost);
+      });
+    }
+  }
+
   const minimalTestGateway =
     process.env.VITEST === "1" && process.env.OPENCLAW_TEST_MINIMAL_GATEWAY === "1";
 
