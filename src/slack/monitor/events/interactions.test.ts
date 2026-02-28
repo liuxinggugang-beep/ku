@@ -1341,5 +1341,169 @@ describe("registerSlackInteractionEvents", () => {
     expect(payload.interactionType).toBe("view_closed");
     expect(payload.isCleared).toBe(false);
   });
+
+  it("dispatches block_actions as inbound messages when handleSlackMessage is provided", async () => {
+    enqueueSystemEventMock.mockClear();
+    const handleSlackMessage = vi.fn().mockResolvedValue(undefined);
+    const { ctx, app, getHandler } = createContext();
+    registerSlackInteractionEvents({
+      ctx: ctx as never,
+      handleSlackMessage,
+    });
+
+    const handler = getHandler();
+    expect(handler).toBeTruthy();
+
+    const ack = vi.fn().mockResolvedValue(undefined);
+    await handler!({
+      ack,
+      body: {
+        user: { id: "U123" },
+        team: { id: "T9" },
+        channel: { id: "C1" },
+        container: { channel_id: "C1", message_ts: "100.200", thread_ts: "100.100" },
+        message: {
+          ts: "100.200",
+          text: "fallback",
+          blocks: [
+            {
+              type: "actions",
+              block_id: "approve_block",
+              elements: [{ type: "button", action_id: "openclaw:approve" }],
+            },
+          ],
+        },
+      },
+      action: {
+        type: "button",
+        action_id: "openclaw:approve",
+        block_id: "approve_block",
+        value: "yes",
+        text: { type: "plain_text", text: "Approve" },
+      },
+    });
+
+    expect(ack).toHaveBeenCalled();
+    // Should dispatch via handleSlackMessage, NOT enqueueSystemEvent
+    expect(enqueueSystemEventMock).not.toHaveBeenCalled();
+    expect(handleSlackMessage).toHaveBeenCalledTimes(1);
+
+    const [syntheticMessage, opts] = handleSlackMessage.mock.calls[0] as [
+      {
+        type: string;
+        user?: string;
+        channel: string;
+        text: string;
+        ts: string;
+        thread_ts?: string;
+      },
+      { source: string; wasMentioned: boolean },
+    ];
+    expect(syntheticMessage.type).toBe("message");
+    expect(syntheticMessage.user).toBe("U123");
+    expect(syntheticMessage.channel).toBe("C1");
+    expect(syntheticMessage.text).toContain("Slack interaction:");
+    expect(syntheticMessage.text).toContain("openclaw:approve");
+    expect(syntheticMessage.thread_ts).toBe("100.100");
+    expect(opts.source).toBe("block_action");
+    expect(opts.wasMentioned).toBe(true);
+
+    // UI update should still happen
+    expect(app.client.chat.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to enqueueSystemEvent when handleSlackMessage is not provided", async () => {
+    enqueueSystemEventMock.mockClear();
+    const { ctx, getHandler, resolveSessionKey } = createContext();
+    // Explicitly NOT passing handleSlackMessage
+    registerSlackInteractionEvents({ ctx: ctx as never });
+
+    const handler = getHandler();
+    expect(handler).toBeTruthy();
+
+    const ack = vi.fn().mockResolvedValue(undefined);
+    await handler!({
+      ack,
+      body: {
+        user: { id: "U123" },
+        channel: { id: "C1" },
+        message: {
+          ts: "100.200",
+          text: "fallback",
+          blocks: [
+            {
+              type: "actions",
+              block_id: "block1",
+              elements: [{ type: "button", action_id: "openclaw:action" }],
+            },
+          ],
+        },
+      },
+      action: {
+        type: "button",
+        action_id: "openclaw:action",
+        block_id: "block1",
+        value: "v",
+        text: { type: "plain_text", text: "Click" },
+      },
+    });
+
+    expect(ack).toHaveBeenCalled();
+    expect(enqueueSystemEventMock).toHaveBeenCalledTimes(1);
+    expect(resolveSessionKey).toHaveBeenCalledWith({
+      channelId: "C1",
+      channelType: "channel",
+    });
+  });
+
+  it("uses messageTs as thread_ts when container thread_ts is absent", async () => {
+    enqueueSystemEventMock.mockClear();
+    const handleSlackMessage = vi.fn().mockResolvedValue(undefined);
+    const { ctx, getHandler } = createContext();
+    registerSlackInteractionEvents({
+      ctx: ctx as never,
+      handleSlackMessage,
+    });
+
+    const handler = getHandler();
+    expect(handler).toBeTruthy();
+
+    const ack = vi.fn().mockResolvedValue(undefined);
+    await handler!({
+      ack,
+      body: {
+        user: { id: "U123" },
+        channel: { id: "C1" },
+        // No thread_ts in container
+        container: { channel_id: "C1", message_ts: "200.300" },
+        message: {
+          ts: "200.300",
+          text: "fallback",
+          blocks: [
+            {
+              type: "actions",
+              block_id: "b1",
+              elements: [{ type: "button", action_id: "openclaw:test" }],
+            },
+          ],
+        },
+      },
+      action: {
+        type: "button",
+        action_id: "openclaw:test",
+        block_id: "b1",
+        value: "x",
+        text: { type: "plain_text", text: "Test" },
+      },
+    });
+
+    expect(handleSlackMessage).toHaveBeenCalledTimes(1);
+    const [syntheticMessage] = handleSlackMessage.mock.calls[0] as [
+      { thread_ts?: string; ts: string },
+    ];
+    // When no thread_ts, falls back to messageTs
+    expect(syntheticMessage.thread_ts).toBe("200.300");
+    expect(syntheticMessage.ts).toBe("200.300");
+  });
 });
 const selectedDateTimeEpoch = 1_771_632_300;
