@@ -148,4 +148,87 @@ describe("CronService store migrations", () => {
     cron.stop();
     await store.cleanup();
   });
+
+  it("fails fast on missing or duplicate job ids during store load", async () => {
+    const store = await makeStorePath();
+    await fs.mkdir(path.dirname(store.storePath), { recursive: true });
+    await fs.writeFile(
+      store.storePath,
+      JSON.stringify(
+        {
+          version: 1,
+          jobs: [
+            {
+              id: "stable-id",
+              name: "stable",
+              enabled: true,
+              createdAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              updatedAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              schedule: {
+                kind: "every",
+                everyMs: 60_000,
+                anchorMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              },
+              sessionTarget: "main",
+              wakeMode: "next-heartbeat",
+              payload: { kind: "systemEvent", text: "stable" },
+            },
+            {
+              id: "",
+              name: "blank-id",
+              enabled: true,
+              createdAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              updatedAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              schedule: {
+                kind: "every",
+                everyMs: 60_000,
+                anchorMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              },
+              sessionTarget: "main",
+              wakeMode: "next-heartbeat",
+              payload: { kind: "systemEvent", text: "blank-id" },
+            },
+            {
+              id: "dup-id",
+              name: "dup-1",
+              enabled: true,
+              createdAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              updatedAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              schedule: {
+                kind: "every",
+                everyMs: 60_000,
+                anchorMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              },
+              sessionTarget: "main",
+              wakeMode: "next-heartbeat",
+              payload: { kind: "systemEvent", text: "dup-1" },
+            },
+            {
+              id: "dup-id",
+              name: "dup-2",
+              enabled: true,
+              createdAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              updatedAtMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              schedule: {
+                kind: "every",
+                everyMs: 60_000,
+                anchorMs: Date.parse("2026-02-01T12:00:00.000Z"),
+              },
+              sessionTarget: "main",
+              wakeMode: "next-heartbeat",
+              payload: { kind: "systemEvent", text: "dup-2" },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    );
+
+    await expect(createStartedCron(store.storePath).start()).rejects.toThrow(
+      /missing a non-empty id .*load/i,
+    );
+    await store.cleanup();
+  });
 });
