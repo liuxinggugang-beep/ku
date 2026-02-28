@@ -561,7 +561,10 @@ async function collectAllDescendantBlocks(
         path: { document_id: docToken, block_id: blockId },
         params: { page_token: pageToken, page_size: 200 },
       });
-      if (res.code !== 0) break;
+      if (res.code !== 0) {
+        console.warn(`Failed to expand block ${blockId} (code ${res.code}): ${res.msg}`);
+        break;
+      }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
       const items: any[] = res.data?.items ?? [];
       allBlocks.push(...items);
