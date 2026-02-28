@@ -28,6 +28,8 @@ describe("createPinnedDispatcher", () => {
       connect: {
         lookup,
       },
+      keepAliveTimeout: 20_000,
+      keepAliveMaxTimeout: 60_000,
     });
     const firstCallArg = agentCtor.mock.calls[0]?.[0] as
       | { connect?: Record<string, unknown> }

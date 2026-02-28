@@ -334,6 +334,8 @@ export function createPinnedDispatcher(pinned: PinnedHostname): Dispatcher {
     connect: {
       lookup: pinned.lookup,
     },
+    keepAliveTimeout: 20_000, // close idle connections after 20s
+    keepAliveMaxTimeout: 60_000,
   });
 }
 
