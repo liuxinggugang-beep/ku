@@ -876,7 +876,7 @@ describe("applyExtraParamsToAgent", () => {
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
-        maxTokens: 4096,
+        maxTokens: 16_384,
         compat: { supportsStore: false },
       } as Model<"openai-responses"> & { compat?: { supportsStore?: boolean } },
     });
