@@ -533,19 +533,19 @@ async function resolveUploadInput(
 }
 
 /**
- * Collect all descendant blocks of the given top-level blocks via BFS.
+ * Collect all descendant blocks of the given top-level blocks via parallel BFS.
  *
  * `documentBlockDescendant.create` only returns direct children in its
  * response, so image blocks nested inside table cells or list subtrees are
- * not present in `inserted`. This BFS expands each container block one
- * level at a time until no new children are found, returning a flat list
- * that includes every block in the inserted subtree.
+ * not present in `inserted`. This BFS expands all container blocks at each
+ * depth level concurrently (Promise.all per level), then recurses into the
+ * next level, until no new children are found.
  *
  * Also returns `childrenOf`, a map from parent block_id to the ordered list
  * of its child block_ids (needed to determine column index for table cells).
  *
- * Image blocks (type 27) are leaf nodes and are excluded from the BFS
- * queue to avoid unnecessary API calls.
+ * Image blocks (type 27) are leaf nodes and are excluded from expansion
+ * to avoid unnecessary API calls.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any -- SDK block types */
 async function collectAllDescendantBlocks(
@@ -557,14 +557,12 @@ async function collectAllDescendantBlocks(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
   const allBlocks: any[] = [...topLevelBlocks];
   const childrenOf = new Map<string, string[]>();
-  // Image blocks (type 27) are leaf nodes — skip them from the start.
-  const queue: string[] = topLevelBlocks
-    .filter((b: any) => b.block_type !== 27)
-    .map((b: any) => b.block_id)
-    .filter(Boolean);
 
-  while (queue.length > 0) {
-    const blockId = queue.shift()!;
+  // Fetch all children of a single block, handling pagination.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
+  async function fetchChildren(blockId: string): Promise<{ blockId: string; items: any[] }> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
+    const items: any[] = [];
     let pageToken: string | undefined;
     do {
       const res = await client.docx.documentBlockChildren.get({
@@ -575,21 +573,37 @@ async function collectAllDescendantBlocks(
         console.warn(`Failed to expand block ${blockId} (code ${res.code}): ${res.msg}`);
         break;
       }
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
-      const items: any[] = res.data?.items ?? [];
+      items.push(...(res.data?.items ?? []));
+      pageToken = res.data?.page_token ?? undefined;
+    } while (pageToken);
+    return { blockId, items };
+  }
+
+  // Image blocks (type 27) are leaf nodes — skip them from the start.
+  let currentLevel: string[] = topLevelBlocks
+    .filter((b: any) => b.block_type !== 27)
+    .map((b: any) => b.block_id)
+    .filter(Boolean);
+
+  while (currentLevel.length > 0) {
+    // Fetch all blocks at this depth level in parallel.
+    const results = await Promise.all(currentLevel.map(fetchChildren));
+
+    const nextLevel: string[] = [];
+    for (const { blockId, items } of results) {
       allBlocks.push(...items);
       // Record ordered children for each parent (needed for column-index lookup).
       const childIds = items.map((b: any) => b.block_id).filter(Boolean) as string[];
       childrenOf.set(blockId, [...(childrenOf.get(blockId) ?? []), ...childIds]);
       // Image blocks are leaf nodes; do not recurse into them.
-      queue.push(
+      nextLevel.push(
         ...items
           .filter((b: any) => b.block_type !== 27)
           .map((b: any) => b.block_id)
           .filter(Boolean),
       );
-      pageToken = res.data?.page_token ?? undefined;
-    } while (pageToken);
+    }
+    currentLevel = nextLevel;
   }
 
   return { allBlocks, childrenOf };
