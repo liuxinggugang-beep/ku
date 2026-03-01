@@ -140,7 +140,7 @@ Optional: `parent_block_id` to insert under a specific block.
 
 Two ways to control where the image is inserted:
 
-**① `after_block_id` — preferred for mid-document insertion**
+1. `after_block_id` — preferred for mid-document insertion
 
 Insert the image immediately after a known block. Get block IDs from `list_blocks` or `read`.
 
@@ -148,14 +148,14 @@ Insert the image immediately after a known block. Get block IDs from `list_block
 {
   "action": "upload_image",
   "doc_token": "ABC123def",
-  "url": "https://example.com/chart.png",
+  "url": "https://example.com/image.png",
   "after_block_id": "doxcnXxxBlockId"
 }
 ```
 
 The parent block and insertion index are resolved automatically. Use this whenever you know which block the image should follow.
 
-**② `parent_block_id` + `index` — for inserting as the first child**
+2. `parent_block_id` + `index` — for inserting as the first child
 
 Use when you need to insert at position 0 (before all existing children of a block), or when you want to append to a specific parent.
 
