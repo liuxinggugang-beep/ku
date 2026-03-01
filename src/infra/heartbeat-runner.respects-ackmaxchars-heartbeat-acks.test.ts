@@ -230,6 +230,19 @@ describe("runHeartbeatOnce ack handling", () => {
       expectedCalls: 1,
       expectedText: "History check complete",
     },
+    {
+      title: "delivers steered user reply when HEARTBEAT_OK is followed by paragraph break",
+      replyText: "HEARTBEAT_OK\n\nThe answer is 42.",
+      expectedCalls: 1,
+      expectedText: "The answer is 42.",
+    },
+    {
+      title: "delivers steered user reply with responsePrefix",
+      replyText: "[openclaw] HEARTBEAT_OK\n\nHere is your answer.",
+      messages: { responsePrefix: "[openclaw]" },
+      expectedCalls: 1,
+      expectedText: "[openclaw] Here is your answer.",
+    },
   ])("$title", async ({ replyText, messages, expectedCalls, expectedText }) => {
     await withTempTelegramHeartbeatSandbox(async ({ tmpDir, storePath, replySpy }) => {
       const sendTelegram = await runTelegramHeartbeatWithDefaults({

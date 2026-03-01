@@ -791,6 +791,34 @@ export async function runHeartbeatOnce(opts: {
       normalized.text = execFallbackText;
       normalized.shouldSkip = false;
     }
+    // When steer-mode injects a user message into a heartbeat run, the model
+    // replies with HEARTBEAT_OK followed by the real answer in a single payload.
+    // normalizeHeartbeatReply strips the token with mode "heartbeat" which marks
+    // shouldSkip=true when the remaining text is under maxAckChars.  This is
+    // correct for single-line acks ("HEARTBEAT_OK — all clear") but wrong when
+    // the reply contains a separate paragraph with a genuine user-facing answer.
+    //
+    // Detect steered replies: if the raw text has a paragraph break (\n\n) after
+    // the HEARTBEAT_OK token, the content below it is a user-facing response
+    // that was injected via steer.  Re-strip with mode "message" (no length
+    // threshold) and deliver.
+    if (normalized.shouldSkip) {
+      const rawText = typeof replyPayload.text === "string" ? replyPayload.text : "";
+      const prefixStripped = stripLeadingHeartbeatResponsePrefix(rawText, responsePrefix);
+      const tokenIdx = prefixStripped.toLowerCase().indexOf(HEARTBEAT_TOKEN.toLowerCase());
+      if (tokenIdx !== -1) {
+        const afterToken = prefixStripped.slice(tokenIdx + HEARTBEAT_TOKEN.length);
+        if (afterToken.includes("\n\n")) {
+          const messageStripped = stripHeartbeatToken(prefixStripped, { mode: "message" });
+          if (messageStripped.didStrip && messageStripped.text.trim()) {
+            normalized.text = responsePrefix
+              ? `${responsePrefix} ${messageStripped.text.trim()}`
+              : messageStripped.text.trim();
+            normalized.shouldSkip = false;
+          }
+        }
+      }
+    }
     const shouldSkipMain = normalized.shouldSkip && !normalized.hasMedia && !hasExecCompletion;
     if (shouldSkipMain && reasoningPayloads.length === 0) {
       await restoreHeartbeatUpdatedAt({
