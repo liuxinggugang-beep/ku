@@ -95,7 +95,7 @@ Set `OPENCLAW_DATASTORE=database` and `OPENCLAW_STATE_DB_URL`. On the next start
 2. Import them into the `openclaw_kv` table (existing DB rows are never overwritten)
 3. Write a sentinel key (`_migration/fs-to-db`) to prevent re-running
 
-Files that are not state data are excluded automatically: config files (`openclaw.json`), media, logs, session transcripts, WhatsApp auth files, and temp/backup/lock files.
+Only JSON state files (auth profiles, agent config, cron jobs, etc.) are imported. Non-state files like media, logs, and session transcripts are skipped automatically.
 
 <Tip>
 Your filesystem files are left untouched. If you switch back, they are still there.
