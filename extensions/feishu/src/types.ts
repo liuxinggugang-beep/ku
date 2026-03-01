@@ -69,6 +69,7 @@ export type FeishuToolsConfig = {
   doc?: boolean;
   wiki?: boolean;
   drive?: boolean;
+  sheets?: boolean;
   perm?: boolean;
   scopes?: boolean;
 };

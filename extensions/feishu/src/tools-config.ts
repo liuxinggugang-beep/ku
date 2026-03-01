@@ -9,6 +9,7 @@ export const DEFAULT_TOOLS_CONFIG: Required<FeishuToolsConfig> = {
   doc: true,
   wiki: true,
   drive: true,
+  sheets: true,
   perm: false,
   scopes: true,
 };
