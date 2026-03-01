@@ -740,7 +740,17 @@ async function uploadImageBlock(
   filename?: string,
   index?: number,
   imageInput?: string, // data URI, plain base64, or local path
+  afterBlockId?: string, // takes priority over parentBlockId/index if provided
 ) {
+  // Resolve after_block_id → (parentBlockId, index) when provided.
+  // This is the preferred way for mid-document insertion; parent_block_id +
+  // index is kept for inserting as the first child (index=0) or appending.
+  if (afterBlockId) {
+    const resolved = await resolveAfterBlockId(client, docToken, afterBlockId);
+    parentBlockId = resolved.parentId;
+    index = resolved.insertIndex;
+  }
+
   // Step 1: Create an empty image block (block_type 27).
   // Per Feishu FAQ: image token cannot be set at block creation time.
   const insertRes = await client.docx.documentBlockChildren.create({
@@ -1021,14 +1031,16 @@ async function appendDoc(
   };
 }
 
-async function insertDoc(
+/**
+ * Resolve an after_block_id to the parent block ID and the insertion index
+ * (position of the reference block + 1).  Used by both insertDoc and
+ * uploadImageBlock so the same lookup logic is not duplicated.
+ */
+async function resolveAfterBlockId(
   client: Lark.Client,
   docToken: string,
-  markdown: string,
   afterBlockId: string,
-  maxBytes: number,
-  logger?: Logger,
-) {
+): Promise<{ parentId: string; insertIndex: number }> {
   const blockInfo = await client.docx.documentBlock.get({
     path: { document_id: docToken, block_id: afterBlockId },
   });
@@ -1036,9 +1048,6 @@ async function insertDoc(
 
   const parentId = blockInfo.data?.block?.parent_id ?? docToken;
 
-  // Paginate through all children to reliably locate after_block_id.
-  // documentBlockChildren.get returns up to 200 children per page; large
-  // parents require multiple requests.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block type
   const items: any[] = [];
   let pageToken: string | undefined;
@@ -1052,14 +1061,25 @@ async function insertDoc(
     pageToken = childrenRes.data?.page_token ?? undefined;
   } while (pageToken);
 
-  const blockIndex = items.findIndex((item) => item.block_id === afterBlockId);
+  const blockIndex = items.findIndex((item: any) => item.block_id === afterBlockId);
   if (blockIndex === -1) {
     throw new Error(
       `after_block_id "${afterBlockId}" was not found among the children of parent block "${parentId}". ` +
         `Use list_blocks to verify the block ID.`,
     );
   }
-  const insertIndex = blockIndex + 1;
+  return { parentId, insertIndex: blockIndex + 1 };
+}
+
+async function insertDoc(
+  client: Lark.Client,
+  docToken: string,
+  markdown: string,
+  afterBlockId: string,
+  maxBytes: number,
+  logger?: Logger,
+) {
+  const { parentId, insertIndex } = await resolveAfterBlockId(client, docToken, afterBlockId);
 
   logger?.info?.("feishu_doc: Converting markdown...");
   const { blocks, firstLevelBlockIds } = await chunkedConvertMarkdown(client, markdown);
@@ -1522,6 +1542,7 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
                       p.filename,
                       p.index,
                       p.image, // data URI or plain base64
+                      p.after_block_id,
                     ),
                   );
                 case "upload_file":
