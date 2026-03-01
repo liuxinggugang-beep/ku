@@ -38,10 +38,6 @@ export function getImageWidth(buf: Buffer): number | null {
   return null;
 }
 
-// Column-width bounds used when patching table column width after image upload.
-export const MIN_COLUMN_WIDTH = 50;
-export const MAX_COLUMN_WIDTH = 400;
-
 /**
  * After inserting an image block, update its parent table column width based
  * on the image's pixel width (capped at MAX_COLUMN_WIDTH).  This prevents the
@@ -62,7 +58,7 @@ export async function patchTableColumnWidthForImage(
 ): Promise<void> {
   /* eslint-enable @typescript-eslint/no-explicit-any */
   const imgWidth = getImageWidth(imageBuffer);
-  if (!imgWidth) return; // unsupported format
+  if (!imgWidth) return; // not PNG/JPEG or header too short; skip patching
 
   const columnWidth = Math.max(MIN_COLUMN_WIDTH, Math.min(MAX_COLUMN_WIDTH, imgWidth));
 

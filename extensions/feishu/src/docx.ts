@@ -533,8 +533,8 @@ async function resolveUploadInput(
  * `documentBlockDescendant.create` only returns direct children in its
  * response, so image blocks nested inside table cells or list subtrees are
  * not present in `inserted`. This BFS expands all container blocks at each
- * depth level concurrently (Promise.all per level), then recurses into the
- * next level, until no new children are found.
+ * depth level concurrently (Promise.all per level), then advances to the
+ * next level, until no container children remain.
  *
  * Also returns `childrenOf`, a map from parent block_id to the ordered list
  * of its child block_ids (needed to determine column index for table cells).
@@ -741,13 +741,13 @@ async function uploadFileBlock(
   // and return the file_token for the caller to reference.
   const upload = await resolveUploadInput(url, filePath, maxBytes, filename);
 
-  // Create a placeholder text block first
+  // Insert a temporary markdown-link placeholder, then immediately delete it.
   const placeholderMd = `[${upload.fileName}](https://example.com/placeholder)`;
   const converted = await convertMarkdown(client, placeholderMd);
   const sorted = sortBlocksByFirstLevel(converted.blocks, converted.firstLevelBlockIds);
   const { children: inserted } = await insertBlocks(client, docToken, sorted, blockId);
 
-  // Get the first inserted block - we'll delete it and create the file in its place
+  // Locate the placeholder so it can be deleted; no file block is inserted in the document.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK return shape
   const placeholderBlock = inserted[0];
   if (!placeholderBlock?.block_id) {
