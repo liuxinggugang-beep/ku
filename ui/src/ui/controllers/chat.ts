@@ -251,6 +251,20 @@ export function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
     const finalMessage = normalizeFinalAssistantMessage(payload.message);
     if (finalMessage) {
       state.chatMessages = [...state.chatMessages, finalMessage];
+    } else if (state.chatStream?.trim()) {
+      // Fallback: the final payload carried no displayable message (e.g. the
+      // assistant's turn ended with a tool call and the text-only buffer was
+      // empty or suppressed server-side). Rather than silently discarding the
+      // text the user already saw streaming, preserve it so it stays visible
+      // without requiring a history reload.
+      state.chatMessages = [
+        ...state.chatMessages,
+        {
+          role: "assistant",
+          content: [{ type: "text", text: state.chatStream }],
+          timestamp: Date.now(),
+        },
+      ];
     }
     state.chatStream = null;
     state.chatRunId = null;
