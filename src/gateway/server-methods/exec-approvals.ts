@@ -1,12 +1,15 @@
 import {
   ensureExecApprovals,
+  grantTrustWindow,
   mergeExecApprovalsSocketDefaults,
   normalizeExecApprovals,
   readExecApprovalsSnapshot,
+  revokeTrustWindow,
   saveExecApprovals,
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
 } from "../../infra/exec-approvals.js";
+import { cleanupTrustAudit } from "../../infra/trust-audit.js";
 import {
   ErrorCodes,
   errorShape,
@@ -189,5 +192,37 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
       const payload = safeParseJson(res.payloadJSON ?? null);
       respond(true, payload, undefined);
     });
+  },
+
+  "exec.approvals.trust": ({ params, respond }) => {
+    const p = params as { agentId?: string; minutes?: number; grantedBy?: string };
+    const minutes = typeof p.minutes === "number" ? p.minutes : 0;
+    const result = grantTrustWindow({ agentId: p.agentId, minutes, grantedBy: p.grantedBy });
+    if (!result.ok) {
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, result.error));
+      return;
+    }
+    respond(true, { ok: true, expiresAt: result.expiresAt, agentId: result.agentId }, undefined);
+  },
+
+  "exec.approvals.untrust": ({ params, respond }) => {
+    const p = params as { agentId?: string; revokedBy?: string; keepAudit?: boolean };
+    const result = revokeTrustWindow({
+      agentId: p.agentId,
+      revokedBy: p.revokedBy,
+      keepAudit: p.keepAudit,
+    });
+    if (!result.ok) {
+      respond(
+        true,
+        { ok: false, agentId: p.agentId?.trim() || "main", message: result.error },
+        undefined,
+      );
+      return;
+    }
+    if (!p.keepAudit) {
+      cleanupTrustAudit(result.agentId);
+    }
+    respond(true, { ok: true, agentId: result.agentId, summary: result.summary }, undefined);
   },
 };
