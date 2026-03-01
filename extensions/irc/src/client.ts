@@ -167,27 +167,30 @@ export async function connectIrcClient(options: IrcClientOptions): Promise<IrcCl
     log(`fingerprint validation enabled: expecting one of [${[...fingerprintSet].join(", ")}]`);
   }
 
+  const tlsOptions: tls.ConnectionOptions = {
+    host: options.host,
+    port: options.port,
+    servername: options.host,
+    rejectUnauthorized: !bypassTlsVerification,
+  };
+
+  if (fingerprintSet) {
+    tlsOptions.checkServerIdentity = (_host: string, cert: tls.PeerCertificate) => {
+      const peerFingerprint = normalizeTlsFingerprint(cert.fingerprint256 ?? "");
+      log(`peer certificate fingerprint: ${peerFingerprint || "(empty)"}`);
+      if (!peerFingerprint || !fingerprintSet.has(peerFingerprint)) {
+        log(`fingerprint mismatch — aborting handshake`);
+        return new Error(
+          `TLS certificate fingerprint mismatch: got ${peerFingerprint}, expected one of [${[...fingerprintSet].join(", ")}]`,
+        );
+      }
+      log(`fingerprint matched`);
+      return undefined;
+    };
+  }
+
   const socket = options.tls
-    ? tls.connect({
-        host: options.host,
-        port: options.port,
-        servername: options.host,
-        rejectUnauthorized: !bypassTlsVerification,
-        checkServerIdentity: fingerprintSet
-          ? (_host: string, cert: tls.PeerCertificate) => {
-              const peerFingerprint = normalizeTlsFingerprint(cert.fingerprint256 ?? "");
-              log(`peer certificate fingerprint: ${peerFingerprint || "(empty)"}`);
-              if (!peerFingerprint || !fingerprintSet.has(peerFingerprint)) {
-                log(`fingerprint mismatch — aborting handshake`);
-                return new Error(
-                  `TLS certificate fingerprint mismatch: got ${peerFingerprint}, expected one of [${[...fingerprintSet].join(", ")}]`,
-                );
-              }
-              log(`fingerprint matched`);
-              return undefined;
-            }
-          : undefined,
-      })
+    ? tls.connect(tlsOptions)
     : net.connect({ host: options.host, port: options.port });
 
   if (options.tls && options.tlsInsecure) {
