@@ -9,6 +9,7 @@ import { listEnabledFeishuAccounts } from "./accounts.js";
 import { FeishuDocSchema, type FeishuDocParams } from "./doc-schema.js";
 import { BATCH_SIZE, insertBlocksInBatches } from "./docx-batch-insert.js";
 import { updateColorText } from "./docx-color-text.js";
+import { getImageWidth, patchTableColumnWidthForImage } from "./docx-picture-ops.js";
 import {
   cleanBlocksForDescendant,
   insertTableRow,
@@ -526,6 +527,83 @@ async function resolveUploadInput(
   };
 }
 
+/**
+ * Collect all descendant blocks of the given top-level blocks via parallel BFS.
+ *
+ * `documentBlockDescendant.create` only returns direct children in its
+ * response, so image blocks nested inside table cells or list subtrees are
+ * not present in `inserted`. This BFS expands all container blocks at each
+ * depth level concurrently (Promise.all per level), then advances to the
+ * next level, until no container children remain.
+ *
+ * Also returns `childrenOf`, a map from parent block_id to the ordered list
+ * of its child block_ids (needed to determine column index for table cells).
+ *
+ * Image blocks (type 27) are leaf nodes and are excluded from expansion
+ * to avoid unnecessary API calls.
+ */
+/* eslint-disable @typescript-eslint/no-explicit-any -- SDK block types */
+async function collectAllDescendantBlocks(
+  client: Lark.Client,
+  docToken: string,
+  topLevelBlocks: any[],
+): Promise<{ allBlocks: any[]; childrenOf: Map<string, string[]> }> {
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
+  const allBlocks: any[] = [...topLevelBlocks];
+  const childrenOf = new Map<string, string[]>();
+
+  // Fetch all children of a single block, handling pagination.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
+  async function fetchChildren(blockId: string): Promise<{ blockId: string; items: any[] }> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
+    const items: any[] = [];
+    let pageToken: string | undefined;
+    do {
+      const res = await client.docx.documentBlockChildren.get({
+        path: { document_id: docToken, block_id: blockId },
+        params: { page_token: pageToken, page_size: 200 },
+      });
+      if (res.code !== 0) {
+        console.warn(`Failed to expand block ${blockId} (code ${res.code}): ${res.msg}`);
+        break;
+      }
+      items.push(...(res.data?.items ?? []));
+      pageToken = res.data?.page_token ?? undefined;
+    } while (pageToken);
+    return { blockId, items };
+  }
+
+  // Image blocks (type 27) are leaf nodes — skip them from the start.
+  let currentLevel: string[] = topLevelBlocks
+    .filter((b: any) => b.block_type !== 27)
+    .map((b: any) => b.block_id)
+    .filter(Boolean);
+
+  while (currentLevel.length > 0) {
+    // Fetch all blocks at this depth level in parallel.
+    const results = await Promise.all(currentLevel.map(fetchChildren));
+
+    const nextLevel: string[] = [];
+    for (const { blockId, items } of results) {
+      allBlocks.push(...items);
+      // Record ordered children for each parent (needed for column-index lookup).
+      const childIds = items.map((b: any) => b.block_id).filter(Boolean) as string[];
+      childrenOf.set(blockId, [...(childrenOf.get(blockId) ?? []), ...childIds]);
+      // Image blocks are leaf nodes; do not recurse into them.
+      nextLevel.push(
+        ...items
+          .filter((b: any) => b.block_type !== 27)
+          .map((b: any) => b.block_id)
+          .filter(Boolean),
+      );
+    }
+    currentLevel = nextLevel;
+  }
+
+  return { allBlocks, childrenOf };
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any -- SDK block types */
 async function processImages(
   client: Lark.Client,
@@ -540,7 +618,17 @@ async function processImages(
     return 0;
   }
 
-  const imageBlocks = insertedBlocks.filter((b) => b.block_type === 27);
+  // `insertedBlocks` contains only the direct children returned by the
+  // Descendant API. Image blocks nested inside table cells or list subtrees
+  // will not appear there, so we BFS-expand the full subtree first.
+  const { allBlocks, childrenOf } = await collectAllDescendantBlocks(
+    client,
+    docToken,
+    insertedBlocks,
+  );
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block types
+  const blockMap = new Map<string, any>(allBlocks.map((b: any) => [b.block_id, b]));
+  const imageBlocks = allBlocks.filter((b) => b.block_type === 27);
 
   let processed = 0;
   for (let i = 0; i < Math.min(imageUrls.length, imageBlocks.length); i++) {
@@ -555,10 +643,11 @@ async function processImages(
 
       await client.docx.documentBlock.patch({
         path: { document_id: docToken, block_id: blockId },
-        data: {
-          replace_image: { token: fileToken },
-        },
+        data: { replace_image: { token: fileToken } },
       });
+
+      // If the image is inside a table cell, widen the column to fit the image.
+      await patchTableColumnWidthForImage(client, docToken, blockId, buffer, blockMap, childrenOf);
 
       processed++;
     } catch (err) {
@@ -579,7 +668,17 @@ async function uploadImageBlock(
   filename?: string,
   index?: number,
   imageInput?: string, // data URI, plain base64, or local path
+  afterBlockId?: string, // takes priority over parentBlockId/index if provided
 ) {
+  // Resolve after_block_id → (parentBlockId, index) when provided.
+  // This is the preferred way for mid-document insertion; parent_block_id +
+  // index is kept for inserting as the first child (index=0) or appending.
+  if (afterBlockId) {
+    const resolved = await resolveAfterBlockId(client, docToken, afterBlockId);
+    parentBlockId = resolved.parentId;
+    index = resolved.insertIndex;
+  }
+
   // Step 1: Create an empty image block (block_type 27).
   // Per Feishu FAQ: image token cannot be set at block creation time.
   const insertRes = await client.docx.documentBlockChildren.create({
@@ -636,18 +735,19 @@ async function uploadFileBlock(
 ) {
   const blockId = parentBlockId ?? docToken;
 
-  // Feishu API does not allow creating empty file blocks (block_type 23).
-  // Workaround: create a placeholder text block, then replace it with file content.
-  // Actually, file blocks need a different approach: use markdown link as placeholder.
+  // Feishu does not support creating file blocks (block_type 23) directly via the
+  // block API. Workaround: insert a markdown-link placeholder block to reserve a
+  // document position, immediately delete it, then upload the file to Feishu Drive
+  // and return the file_token for the caller to reference.
   const upload = await resolveUploadInput(url, filePath, maxBytes, filename);
 
-  // Create a placeholder text block first
+  // Insert a temporary markdown-link placeholder, then immediately delete it.
   const placeholderMd = `[${upload.fileName}](https://example.com/placeholder)`;
   const converted = await convertMarkdown(client, placeholderMd);
   const sorted = sortBlocksByFirstLevel(converted.blocks, converted.firstLevelBlockIds);
   const { children: inserted } = await insertBlocks(client, docToken, sorted, blockId);
 
-  // Get the first inserted block - we'll delete it and create the file in its place
+  // Locate the placeholder so it can be deleted; no file block is inserted in the document.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK return shape
   const placeholderBlock = inserted[0];
   if (!placeholderBlock?.block_id) {
@@ -860,14 +960,16 @@ async function appendDoc(
   };
 }
 
-async function insertDoc(
+/**
+ * Resolve an after_block_id to the parent block ID and the insertion index
+ * (position of the reference block + 1).  Used by both insertDoc and
+ * uploadImageBlock so the same lookup logic is not duplicated.
+ */
+async function resolveAfterBlockId(
   client: Lark.Client,
   docToken: string,
-  markdown: string,
   afterBlockId: string,
-  maxBytes: number,
-  logger?: Logger,
-) {
+): Promise<{ parentId: string; insertIndex: number }> {
   const blockInfo = await client.docx.documentBlock.get({
     path: { document_id: docToken, block_id: afterBlockId },
   });
@@ -875,9 +977,6 @@ async function insertDoc(
 
   const parentId = blockInfo.data?.block?.parent_id ?? docToken;
 
-  // Paginate through all children to reliably locate after_block_id.
-  // documentBlockChildren.get returns up to 200 children per page; large
-  // parents require multiple requests.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SDK block type
   const items: any[] = [];
   let pageToken: string | undefined;
@@ -891,14 +990,25 @@ async function insertDoc(
     pageToken = childrenRes.data?.page_token ?? undefined;
   } while (pageToken);
 
-  const blockIndex = items.findIndex((item) => item.block_id === afterBlockId);
+  const blockIndex = items.findIndex((item: any) => item.block_id === afterBlockId);
   if (blockIndex === -1) {
     throw new Error(
       `after_block_id "${afterBlockId}" was not found among the children of parent block "${parentId}". ` +
         `Use list_blocks to verify the block ID.`,
     );
   }
-  const insertIndex = blockIndex + 1;
+  return { parentId, insertIndex: blockIndex + 1 };
+}
+
+async function insertDoc(
+  client: Lark.Client,
+  docToken: string,
+  markdown: string,
+  afterBlockId: string,
+  maxBytes: number,
+  logger?: Logger,
+) {
+  const { parentId, insertIndex } = await resolveAfterBlockId(client, docToken, afterBlockId);
 
   logger?.info?.("feishu_doc: Converting markdown...");
   const { blocks, firstLevelBlockIds } = await chunkedConvertMarkdown(client, markdown);
@@ -1113,6 +1223,15 @@ async function updateBlock(
   blockId: string,
   content: string,
 ) {
+  // Feishu rejects update_text_elements when content is empty (code 99992402).
+  // Throw early so the caller gets a clear message instead of an opaque API error.
+  if (!content) {
+    throw new Error(
+      "update_block: content must be a non-empty string. " +
+        "To insert an image into a document, use the upload_image action instead.",
+    );
+  }
+
   const blockInfo = await client.docx.documentBlock.get({
     path: { document_id: docToken, block_id: blockId },
   });
@@ -1352,6 +1471,7 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
                       p.filename,
                       p.index,
                       p.image, // data URI or plain base64
+                      p.after_block_id,
                     ),
                   );
                 case "upload_file":
