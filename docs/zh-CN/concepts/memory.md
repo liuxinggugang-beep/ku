@@ -8,7 +8,7 @@ x-i18n:
   generated_at: "2026-02-03T07:47:38Z"
   model: claude-opus-4-5
   provider: pi
-  source_hash: f3a7f5d9f61f9742eb3a8adbc3ccaddeadb7e48ceccdfb595327d6d1f55cd00e
+  source_hash: b31753d59496ceec64e4fd3554fff5ad3c698915caf15729f278399385c40f4d
   source_path: concepts/memory.md
   workflow: 15
 ---
@@ -86,11 +86,105 @@ OpenClaw 可以在 `MEMORY.md` 和 `memory/*.md`（以及你选择加入的任�
   1. 如果配置了 `memorySearch.local.modelPath` 且文件存在，则使用 `local`。
   2. 如果可以解析 OpenAI 密钥，则使用 `openai`。
   3. 如果可以解析 Gemini 密钥，则使用 `gemini`。
-  4. 否则记忆搜索保持禁用状态直到配置完成。
+  4. 如果可以解析 Voyage 密钥，则使用 `voyage`。
+  5. 如果可以解析 Mistral 密钥，则使用 `mistral`。
+  6. 否则记忆搜索保持禁用状态直到配置完成。
 - 本地模式使用 node-llama-cpp，可能需要运行 `pnpm approve-builds`。
 - 使用 sqlite-vec（如果可用）在 SQLite 中加速向量搜索。
 
-远程嵌入**需要**嵌入提供商的 API 密钥。OpenClaw 从身份验证配置文件、`models.providers.*.apiKey` 或环境变量解析密钥。Codex OAuth 仅涵盖聊天/补全，**不**满足记忆搜索的嵌入需求。对于 Gemini，使用 `GEMINI_API_KEY` 或 `models.providers.google.apiKey`。使用自定义 OpenAI 兼容端点时，设置 `memorySearch.remote.apiKey`（以及可选的 `memorySearch.remote.headers`）。
+远程嵌入**需要**嵌入提供商的 API 密钥。OpenClaw 从身份验证配置文件、`models.providers.*.apiKey` 或环境变量解析密钥。Codex OAuth 仅涵盖聊天/补全，**不**满足记忆搜索的嵌入需求。对于 Gemini，使用 `GEMINI_API_KEY` 或 `models.providers.google.apiKey`。对于 Voyage，使用 `VOYAGE_API_KEY` 或 `models.providers.voyage.apiKey`。对于 Mistral，使用 `MISTRAL_API_KEY` 或 `models.providers.mistral.apiKey`。使用自定义 OpenAI 兼容端点时，设置 `memorySearch.remote.apiKey`（以及可选的 `memorySearch.remote.headers`）。
+
+### QMD 后端（实验性）
+
+设置 `memory.backend = "qmd"` 可以将内置的 SQLite 索引器替换为 [QMD](https://github.com/tobi/qmd)：一个本地优先的搜索辅助工具，结合了 BM25 + 向量 + 重排序。Markdown 仍是事实来源；OpenClaw 调用 QMD 进行检索。关键点：
+
+**前置条件**
+
+- 默认禁用。在配置中启用（`memory.backend = "qmd"`）。
+- 单独安装 QMD CLI（`bun install -g https://github.com/tobi/qmd` 或下载 release），确保 `qmd` 二进制文件在 gateway 的 `PATH` 上。
+- QMD 需要支持扩展的 SQLite 构建（macOS 上用 `brew install sqlite`）。
+- QMD 通过 Bun + `node-llama-cpp` 本地运行，首次使用时会从 HuggingFace 自动下载 GGUF 模型（无需单独的 Ollama 守护进程）。
+- Gateway 通过设置 `XDG_CONFIG_HOME` 和 `XDG_CACHE_HOME`，在 `~/.openclaw/agents/<agentId>/qmd/` 下运行自包含的 QMD 主目录。
+- 操作系统支持：macOS 和 Linux 在安装 Bun + SQLite 后即可开箱即用。Windows 最好通过 WSL2 支持。
+
+**辅助进程如何运行**
+
+- Gateway 在 `~/.openclaw/agents/<agentId>/qmd/`（配置 + 缓存 + sqlite 数据库）下写入自包含的 QMD 主目录。
+- Collections 通过 `qmd collection add` 从 `memory.qmd.paths`（加上默认工作空间记忆文件）创建，然后 `qmd update` + `qmd embed` 在启动时和可配置间隔（`memory.qmd.update.interval`，默认 5 分钟）运行。
+- Gateway 现在在启动时初始化 QMD 管理器，因此定期更新定时器甚至在第一次 `memory_search` 调用之前就已启动。
+- 启动刷新现在默认在后台运行，以免阻塞聊天启动；设置 `memory.qmd.update.waitForBootSync = true` 可保持之前的阻塞行为。
+- 搜索通过 `memory.qmd.searchMode` 运行（默认 `qmd search --json`；也支持 `vsearch` 和 `query`）。如果你选择的模式在你的 QMD 构建上拒绝 flags，OpenClaw 会重试使用 `qmd query`。如果 QMD 失败或二进制文件缺失，OpenClaw 会自动回退到内置 SQLite 管理器，以保持记忆工具正常工作。
+- OpenClaw 目前不暴露 QMD embed 批处理大小调优；批处理行为由 QMD 本身控制。
+- **首次搜索可能较慢**：QMD 可能在第一次 `qmd query` 运行时下载本地 GGUF 模型（重排序/查询扩展）。
+  - OpenClaw 运行 QMD 时自动设置 `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`。
+  - 如果你想手动预下载模型（并预热 OpenClaw 使用的相同索引），使用 agent 的 XDG 目录运行一次查询。
+
+    OpenClaw 的 QMD 状态位于你的**状态目录**（默认为 `~/.openclaw`）。你可以通过导出相同的 XDG 变量将 `qmd` 指向相同的索引：
+
+    ```bash
+    # 选择 OpenClaw 使用的相同状态目录
+    STATE_DIR="${OPENCLAW_STATE_DIR:-$HOME/.openclaw}"
+
+    export XDG_CONFIG_HOME="$STATE_DIR/agents/main/qmd/xdg-config"
+    export XDG_CACHE_HOME="$STATE_DIR/agents/main/qmd/xdg-cache"
+
+    # （可选）强制索引刷新 + 嵌入
+    qmd update
+    qmd embed
+
+    # 预热 / 触发首次模型下载
+    qmd query "test" -c memory-root --json >/dev/null 2>&1
+    ```
+
+**配置界面（`memory.qmd.*`）**
+
+- `command`（默认 `qmd`）：覆盖可执行文件路径。
+- `searchMode`（默认 `search`）：选择哪个 QMD 命令支持 `memory_search`（`search`、`vsearch`、`query`）。
+- `includeDefaultMemory`（默认 `true`）：自动索引 `MEMORY.md` + `memory/**/*.md`。
+- `paths[]`：添加额外的目录/文件（`path`、可选的 `pattern`、可选的稳定 `name`）。
+- `sessions`：选择加入会话 JSONL 索引（`enabled`、`retentionDays`、`exportDir`）。
+- `update`：控制刷新节奏和维护执行（`interval`、`debounceMs`、`onBoot`、`waitForBootSync`、`embedInterval`、`commandTimeoutMs`、`updateTimeoutMs`、`embedTimeoutMs`）。
+- `limits`：限制召回负载（`maxResults`、`maxSnippetChars`、`maxInjectedChars`、`timeoutMs`）。
+- `scope`：与 [`session.sendPolicy`](/gateway/configuration#session) 相同的模式。默认仅 DM（`deny` 所有，允许直接聊天）；放宽以在群组/频道中显示 QMD 结果。
+  - `match.keyPrefix` 匹配**规范化**的会话键（小写，去掉所有开头的 `agent:<id>:`）。例如：`discord:channel:`。
+  - `match.rawKeyPrefix` 匹配**原始**会话键（小写），包括 `agent:<id>:`。例如：`agent:main:discord:`。
+  - 旧版：`match.keyPrefix: "agent:..."` 仍被视为原始键前缀，为清晰起见请优先使用 `rawKeyPrefix`。
+- 当 `scope` 拒绝搜索时，OpenClaw 会记录包含派生 `channel`/`chatType` 的警告，以便更轻松地调试空结果。
+- 来自工作空间外的片段在 `memory_search` 结果中显示为 `qmd/<collection>/<relative-path>`；`memory_get` 理解该前缀并从配置的 QMD collection 根目录读取。
+- 当 `memory.qmd.sessions.enabled = true` 时，OpenClaw 导出经过清理的会话记录（用户/助手回合）到 `~/.openclaw/agents/<id>/qmd/sessions/` 下的专用 QMD collection，以便 `memory_search` 可以回忆最近的对话，而无需触碰内置 SQLite 索引。
+- 当 `memory.citations` 为 `auto`/`on` 时，`memory_search` 片段现在包含 `Source: <path#line>` 页脚；设置 `memory.citations = "off"` 可保持路径元数据内部化（agent 仍会收到 `memory_get` 的路径，但片段文本省略页脚，系统提示警告 agent 不要引用它）。
+
+**示例**
+
+```json5
+memory: {
+  backend: "qmd",
+  citations: "auto",
+  qmd: {
+    includeDefaultMemory: true,
+    update: { interval: "5m", debounceMs: 15000 },
+    limits: { maxResults: 6, timeoutMs: 4000 },
+    scope: {
+      default: "deny",
+      rules: [
+        { action: "allow", match: { chatType: "direct" } },
+        // 规范化会话键前缀（去除 `agent:<id>:`）。
+        { action: "deny", match: { keyPrefix: "discord:channel:" } },
+        // 原始会话键前缀（包含 `agent:<id>:`）。
+        { action: "deny", match: { rawKeyPrefix: "agent:main:discord:" } },
+      ]
+    },
+    paths: [
+      { name: "docs", path: "~/notes", pattern: "**/*.md" }
+    ]
+  }
+}
+```
+
+**引用和回退**
+
+- `memory.citations` 无论后端如何都适用（`auto`/`on`/`off`）。
+- 当 `qmd` 运行时，我们标记 `status().backend = "qmd"`，以便诊断显示哪个引擎提供了结果。如果 QMD 子进程退出或无法解析 JSON 输出，搜索管理器记录警告并返回内置提供者（现有的 Markdown 嵌入），直到 QMD 恢复。
 
 ### 额外记忆路径
 
@@ -159,7 +253,7 @@ agents: {
 
 回退：
 
-- `memorySearch.fallback` 可以是 `openai`、`gemini`、`local` 或 `none`。
+- `memorySearch.fallback` 可以是 `openai`、`gemini`、`voyage`、`mistral`、`local` 或 `none`。
 - 回退提供商仅在主嵌入提供商失败时使用。
 
 批量索引（OpenAI + Gemini）：
@@ -289,6 +383,160 @@ agents: {
   }
 }
 ```
+
+#### 后处理管道
+
+在合并向量得分与关键词得分之后，会通过两个可选的后处理阶段，在结果返回给智能体之前对结果列表进行优化：
+
+```
+向量 + 关键词 → 加权合并 → 时间衰减 → 排序 → MMR → Top-K 结果
+```
+
+两个阶段都**默认关闭**，可以独立启用。
+
+#### MMR 重排序（多样性）
+
+当混合搜索返回结果时，多个文本片段可能包含相似或重叠的内容。例如，搜索"家庭网络设置"时，可能会从不同的日常笔记中返回五条几乎相同的摘要，它们都提到了相同的路由器配置。
+
+**MMR（最大边际相关性）**会对结果进行重排序，在相关性与多样性之间做平衡，确保返回的靠前结果覆盖查询的不同方面，而不是重复相同信息。
+
+工作原理：
+
+1. 结果按原始相关性评分（向量 + BM25 加权分数）。
+2. MMR 迭代选择使 `λ × 相关性 − (1−λ) × 与已选结果的最大相似度`最大化的结果。
+3. 结果之间的相似度使用分词内容的 Jaccard 文本相似度来衡量。
+
+`lambda` 参数控制权衡：
+
+- `lambda = 1.0` → 纯相关性（无多样性惩罚）
+- `lambda = 0.0` → 最大多样性（忽略相关性）
+- 默认值：`0.7`（平衡，略微偏向相关性）
+
+**示例 — 查询："家庭网络设置"**
+
+给定这些记忆文件：
+
+```
+memory/2026-02-10.md  → "配置了 Omada 路由器，为 IoT 设备设置了 VLAN 10"
+memory/2026-02-08.md  → "配置了 Omada 路由器，将 IoT 移到 VLAN 10"
+memory/2026-02-05.md  → "在 192.168.10.2 上设置了 AdGuard DNS"
+memory/network.md     → "路由器：Omada ER605，AdGuard：192.168.10.2，VLAN 10：IoT"
+```
+
+无 MMR — 前 3 结果：
+
+```
+1. memory/2026-02-10.md  (分数: 0.92)  ← 路由器 + VLAN
+2. memory/2026-02-08.md  (分数: 0.89)  ← 路由器 + VLAN（几乎重复！）
+3. memory/network.md     (分数: 0.85)  ← 参考文档
+```
+
+有 MMR (λ=0.7) — 前 3 结果：
+
+```
+1. memory/2026-02-10.md  (分数: 0.92)  ← 路由器 + VLAN
+2. memory/network.md     (分数: 0.85)  ← 参考文档（多样性！）
+3. memory/2026-02-05.md  (分数: 0.78)  ← AdGuard DNS（多样性！）
+```
+
+2 月 8 日的几乎重复内容被淘汰，智能体获得了三个不同的信息片段。
+
+**何时启用：** 如果你注意到 `memory_search` 返回冗余或几乎重复的片段，特别是日常笔记经常在多天内重复相似信息时。
+
+#### 时间衰减（近因提升）
+
+拥有每日笔记的智能体会随着时间积累数百个带日期的文件。如果没有衰减，六个月前措辞良好的笔记可能超过同一主题的昨天更新。
+
+**时间衰减**根据每个结果的年龄应用指数乘数，使近期记忆自然排名更高，而旧记忆逐渐淡出：
+
+```
+衰减分数 = 分数 × e^(-λ × 年龄天数)
+```
+
+其中 `λ = ln(2) / 半衰期天数`。
+
+默认半衰期 30 天：
+
+- 今天的笔记：**100%** 原始分数
+- 7 天前：**~84%**
+- 30 天前：**50%**
+- 90 天前：**12.5%**
+- 180 天前：**~1.6%**
+
+**永久文件永不衰减：**
+
+- `MEMORY.md`（根记忆文件）
+- `memory/` 中的无日期文件（例如 `memory/projects.md`、`memory/network.md`）
+- 这些包含持久参考信息的文件应始终正常排名
+
+**带日期的日常文件**（`memory/YYYY-MM-DD.md`）使用从文件名提取的日期。其他来源（例如会话记录）回退到文件修改时间（`mtime`）。
+
+**示例 — 查询："Rod 的工作时间表是什么？"**
+
+给定这些记忆文件（今天是 2 月 10 日）：
+
+```
+memory/2025-09-15.md  → "Rod 工作周一至周五，站会在上午 10 点，配对在下午 2 点"  (148 天前)
+memory/2026-02-10.md  → "Rod 的站会在 14:15，与 Zeb 的 1:1 在 14:45"    (今天)
+memory/2026-02-03.md  → "Rod 加入了新团队，站会改到 14:15"        (7 天前)
+```
+
+无衰减：
+
+```
+1. memory/2025-09-15.md  (分数: 0.91)  ← 最佳语义匹配，但过时了！
+2. memory/2026-02-10.md  (分数: 0.82)
+3. memory/2026-02-03.md  (分数: 0.80)
+```
+
+有衰减（半衰期=30）：
+
+```
+1. memory/2026-02-10.md  (分数: 0.82 × 1.00 = 0.82)  ← 今天，无衰减
+2. memory/2026-02-03.md  (分数: 0.80 × 0.85 = 0.68)  ← 7 天，轻度衰减
+3. memory/2025-09-15.md  (分数: 0.91 × 0.03 = 0.03)  ← 148 天，几乎消失
+```
+
+尽管有最佳的原始语义匹配，过时的 9 月笔记排名降到最底部。
+
+**何时启用：** 如果你的智能体有多个月的每日笔记，你发现旧的、过时的信息超过最近的上下文。30 天的半衰期对每日笔记密集的工作流程效果很好；如果你经常引用较旧的笔记，可以增加（例如 90 天）。
+
+#### 配置
+
+这两项功能均在 `memorySearch.query.hybrid` 下进行配置：
+
+```json5
+agents: {
+  defaults: {
+    memorySearch: {
+      query: {
+        hybrid: {
+          enabled: true,
+          vectorWeight: 0.7,
+          textWeight: 0.3,
+          candidateMultiplier: 4,
+          // Diversity: reduce redundant results
+          mmr: {
+            enabled: true,    // 默认值: false
+            lambda: 0.7       // 0 = max diversity, 1 = max relevance
+          },
+          // Recency: boost newer memories
+          temporalDecay: {
+            enabled: true,    // 默认值: false
+            halfLifeDays: 30  // score halves every 30 days
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+你可以单独启用任一功能：
+
+- **仅 MMR** — 当有很多相似的笔记，但不在意年龄时很有用。
+- **仅时间衰减** — 当结果已经足够多样，只在意时效性时很有用。
+- **同时启用** — 建议用于有大量长期运行日记历史的智能体。
 
 ### 嵌入缓存
 
