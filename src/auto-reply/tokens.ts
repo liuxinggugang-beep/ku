@@ -24,15 +24,33 @@ export function isSilentReplyPrefixText(
   if (!text) {
     return false;
   }
-  const normalized = text.trimStart().toUpperCase();
-  if (!normalized) {
+  const trimmed = text.trimStart();
+  if (!trimmed) {
     return false;
   }
-  if (!normalized.includes("_")) {
-    return false;
-  }
+  const normalized = trimmed.toUpperCase();
+  // Only allow letters and underscores — reject anything that contains
+  // spaces, punctuation, or digits (i.e. natural language, not a token).
   if (/[^A-Z_]/.test(normalized)) {
     return false;
   }
-  return token.toUpperCase().startsWith(normalized);
+  const upperToken = token.toUpperCase();
+  if (!upperToken.startsWith(normalized)) {
+    return false;
+  }
+  // When the text already contains an underscore it's unambiguously token-like
+  // (natural language doesn't use underscores), so any casing is fine.
+  if (trimmed.includes("_")) {
+    return true;
+  }
+  // Without an underscore the text could be a natural language word (e.g. "No",
+  // "Not"). Require all-uppercase to distinguish the sentinel prefix "NO" from
+  // the English word "No", and require at least the first word of the token to
+  // reject single-letter prefixes like "N".
+  if (/[^A-Z]/.test(trimmed)) {
+    return false;
+  }
+  const firstWordEnd = upperToken.indexOf("_");
+  const minLen = firstWordEnd > 0 ? firstWordEnd : upperToken.length;
+  return normalized.length >= minLen;
 }
