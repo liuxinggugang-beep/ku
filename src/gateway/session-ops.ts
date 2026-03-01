@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { clearBootstrapSnapshot } from "../agents/bootstrap-cache.js";
 import { abortEmbeddedPiRun, waitForEmbeddedPiRunEnd } from "../agents/pi-embedded.js";
 import { stopSubagentsForRequester } from "../auto-reply/reply/abort.js";
@@ -14,11 +15,16 @@ import { unbindThreadBindingsBySessionKey } from "../discord/monitor/thread-bind
 import { logVerbose } from "../globals.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
-import { isSubagentSessionKey } from "../routing/session-key.js";
+import {
+  isSubagentSessionKey,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
 import {
   archiveSessionTranscripts,
   loadSessionEntry,
   resolveGatewaySessionStoreTarget,
+  resolveSessionModelRef,
 } from "./session-utils.js";
 
 export type ResetSessionResult =
@@ -206,6 +212,9 @@ export async function resetSessionByKey(params: {
       }
     }
     const existing = store[primaryKey] ?? entry;
+    const parsed = parseAgentSessionKey(primaryKey);
+    const sessionAgentId = normalizeAgentId(parsed?.agentId ?? resolveDefaultAgentId(cfg));
+    const resolvedModel = resolveSessionModelRef(cfg, existing, sessionAgentId);
     oldSessionId = existing?.sessionId;
     oldSessionFile = existing?.sessionFile;
     const now = Date.now();
@@ -218,8 +227,8 @@ export async function resetSessionByKey(params: {
       verboseLevel: existing?.verboseLevel,
       reasoningLevel: existing?.reasoningLevel,
       responseUsage: existing?.responseUsage,
-      model: existing?.model,
-      modelProvider: existing?.modelProvider,
+      model: resolvedModel.model,
+      modelProvider: resolvedModel.provider,
       contextTokens: existing?.contextTokens,
       sendPolicy: existing?.sendPolicy,
       label: existing?.label,
