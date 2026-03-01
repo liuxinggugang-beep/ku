@@ -1,5 +1,6 @@
 import { FilesystemDatastore } from "./datastore-fs.js";
 import { PostgresDatastore } from "./datastore-pg.js";
+import { runDatastoreMigrationIfNeeded } from "./migrate-datastore.js";
 import { hasStateDbConfigured } from "./state-db.js";
 
 /**
@@ -116,11 +117,24 @@ export function setDatastore(ds: Datastore | null): void {
  * Initialize the datastore at startup.
  * For PostgresDatastore, this preloads all keys into the in-memory cache
  * so that synchronous `read()` calls work immediately.
- * For FilesystemDatastore, this is a no-op.
+ *
+ * Also runs automatic migration if switching between backends:
+ * - fs→db: imports filesystem JSON files into PostgreSQL
+ * - db→fs: restores DB rows back to filesystem (when OPENCLAW_STATE_DB_URL is still set)
  */
 export async function initDatastore(): Promise<void> {
+  const type = resolveDatastoreType();
   const ds = getDatastore();
-  if (ds instanceof PostgresDatastore) {
-    await ds.ensurePreloaded();
+
+  if (type === "database") {
+    // Upgrade path: migrate FS data into DB before preloading
+    await runDatastoreMigrationIfNeeded("fs-to-db");
+    if (ds instanceof PostgresDatastore) {
+      await ds.ensurePreloaded();
+    }
+  } else if (type === "fs" && hasStateDbConfigured()) {
+    // Downgrade path: DB URL is still configured but datastore is FS —
+    // restore DB data to filesystem before the FS datastore reads it.
+    await runDatastoreMigrationIfNeeded("db-to-fs");
   }
 }

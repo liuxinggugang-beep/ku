@@ -18,7 +18,7 @@ services:
       HOME: /home/node
       TERM: xterm-256color
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
-      OPENCLAW_DATASTORE: postgres
+      OPENCLAW_DATASTORE: database
       OPENCLAW_STATE_DB_URL: ${OPENCLAW_STATE_DB_URL:-postgresql://openclaw:openclaw@postgres:5432/openclaw}
       CLAUDE_AI_SESSION_KEY: ${CLAUDE_AI_SESSION_KEY}
       CLAUDE_WEB_SESSION_KEY: ${CLAUDE_WEB_SESSION_KEY}
@@ -85,7 +85,7 @@ services:
       HOME: /home/node
       TERM: xterm-256color
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
-      OPENCLAW_DATASTORE: postgres
+      OPENCLAW_DATASTORE: database
       OPENCLAW_STATE_DB_URL: ${OPENCLAW_STATE_DB_URL:-postgresql://openclaw:openclaw@postgres:5432/openclaw}
       CLAUDE_AI_SESSION_KEY: ${CLAUDE_AI_SESSION_KEY}
       CLAUDE_WEB_SESSION_KEY: ${CLAUDE_WEB_SESSION_KEY}
@@ -117,7 +117,7 @@ services:
       HOME: /home/node
       TERM: xterm-256color
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
-      OPENCLAW_DATASTORE: postgres
+      OPENCLAW_DATASTORE: database
       OPENCLAW_STATE_DB_URL: ${OPENCLAW_STATE_DB_URL:-postgresql://openclaw:openclaw@postgres:5432/openclaw}
       BROWSER: echo
       CLAUDE_AI_SESSION_KEY: ${CLAUDE_AI_SESSION_KEY}

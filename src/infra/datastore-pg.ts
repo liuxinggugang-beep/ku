@@ -56,7 +56,7 @@ async function ensurePool(): Promise<Pool> {
  * Normalize a file-system key to a stable DB key.
  * Strips the home-directory prefix so keys are portable across machines.
  */
-function normalizeKey(key: string): string {
+export function normalizeKey(key: string): string {
   const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
   if (
     home &&
