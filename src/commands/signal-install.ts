@@ -6,6 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { extractArchive } from "../infra/archive.js";
 import { resolveBrewExecutable } from "../infra/brew.js";
+import { retryHttpAsync } from "../infra/retry-http.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { CONFIG_DIR } from "../utils.js";
@@ -216,21 +217,29 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
 
 async function installSignalCliFromRelease(runtime: RuntimeEnv): Promise<SignalInstallResult> {
   const apiUrl = "https://api.github.com/repos/AsamK/signal-cli/releases/latest";
-  const response = await fetch(apiUrl, {
-    headers: {
-      "User-Agent": "openclaw",
-      Accept: "application/vnd.github+json",
-    },
-  });
-
-  if (!response.ok) {
+  let payload: ReleaseResponse;
+  try {
+    const res = await retryHttpAsync(
+      () =>
+        fetch(apiUrl, {
+          headers: {
+            "User-Agent": "openclaw",
+            Accept: "application/vnd.github+json",
+          },
+        }),
+      {
+        label: "signal-cli-release-fetch",
+      },
+    );
+    payload = await res.json();
+  } catch (err) {
+    const retryErr = err as { status?: number };
+    const status = retryErr.status ?? "unknown";
     return {
       ok: false,
-      error: `Failed to fetch release info (${response.status})`,
+      error: `Failed to fetch release info (${status})`,
     };
   }
-
-  const payload = (await response.json()) as ReleaseResponse;
   const version = payload.tag_name?.replace(/^v/, "") ?? "unknown";
   const assets = payload.assets ?? [];
   const asset = pickAsset(assets, process.platform, process.arch);

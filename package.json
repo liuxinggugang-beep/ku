@@ -183,6 +183,7 @@
     "gaxios": "7.1.2",
     "google-auth-library": "10.5.0",
     "grammy": "^1.40.1",
+    "http-status-codes": "^2.3.0",
     "https-proxy-agent": "^7.0.6",
     "ipaddr.js": "^2.3.0",
     "jiti": "^2.6.1",
