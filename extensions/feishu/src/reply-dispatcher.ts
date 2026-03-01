@@ -1,3 +1,4 @@
+import path from "path";
 import {
   createReplyPrefixContext,
   createTypingCallbacks,
@@ -7,8 +8,9 @@ import {
   type RuntimeEnv,
 } from "openclaw/plugin-sdk";
 import { resolveFeishuAccount } from "./accounts.js";
+import { registerStreamAppender, unregisterStreamAppender } from "./active-streams.js";
 import { createFeishuClient } from "./client.js";
-import { sendMediaFeishu } from "./media.js";
+import { sendMediaFeishu, uploadImageFeishu } from "./media.js";
 import type { MentionTarget } from "./mention.js";
 import { buildMentionedCardContent } from "./mention.js";
 import { getFeishuRuntime } from "./runtime.js";
@@ -27,6 +29,8 @@ export type CreateFeishuReplyDispatcherParams = {
   agentId: string;
   runtime: RuntimeEnv;
   chatId: string;
+  /** Normalized outbound target (e.g. `ou_xxx` for P2P). Used as alias key for stream lookup. */
+  outboundTo?: string;
   replyToMessageId?: string;
   /** When true, preserve typing indicator on reply target but send messages without reply metadata */
   skipReplyToInMessages?: boolean;
@@ -42,6 +46,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     cfg,
     agentId,
     chatId,
+    outboundTo,
     replyToMessageId,
     skipReplyToInMessages,
     replyInThread,
@@ -104,6 +109,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let streaming: FeishuStreamingSession | null = null;
   let streamText = "";
   let lastPartial = "";
+  /** Persisted content (prior AI text + embedded media) that must survive onPartialReply rewrites */
+  let committedText = "";
+  /**
+   * Set when the outbound adapter writes to the stream (via the registered appender).
+   * While true, onPartialReply suppresses the short AI confirmation text that typically
+   * follows a tool call (e.g. "NO", "Done"). Resets when a genuinely new message is detected.
+   */
+  let outboundAppended = false;
   let partialUpdateQueue: Promise<void> = Promise.resolve();
   let streamingStartPromise: Promise<void> | null = null;
 
@@ -129,6 +142,24 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           replyInThread,
           rootId,
         });
+        registerStreamAppender(
+          chatId,
+          (content) => {
+            // Commit pending AI partial text so external content doesn't displace it
+            if (lastPartial) {
+              committedText += lastPartial;
+              lastPartial = "";
+            }
+            committedText += content;
+            streamText = committedText;
+            outboundAppended = true;
+            partialUpdateQueue = partialUpdateQueue.then(async () => {
+              if (streamingStartPromise) await streamingStartPromise;
+              if (streaming?.isActive()) await streaming.update(streamText);
+            });
+          },
+          outboundTo ? [outboundTo] : undefined,
+        );
       } catch (error) {
         params.runtime.error?.(`feishu: streaming start failed: ${String(error)}`);
         streaming = null;
@@ -140,6 +171,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     if (streamingStartPromise) {
       await streamingStartPromise;
     }
+    unregisterStreamAppender(chatId);
     await partialUpdateQueue;
     if (streaming?.isActive()) {
       let text = streamText;
@@ -152,6 +184,46 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     streamingStartPromise = null;
     streamText = "";
     lastPartial = "";
+    committedText = "";
+    outboundAppended = false;
+  };
+
+  /** Upload media and embed as markdown in the streaming card. Returns true on success. */
+  const embedMediaInStream = async (mediaUrl: string): Promise<boolean> => {
+    if (!streaming?.isActive()) return false;
+    try {
+      const mediaMaxBytes = (account.config?.mediaMaxMb ?? 30) * 1024 * 1024;
+      const loaded = await core.media.loadWebMedia(mediaUrl, {
+        maxBytes: mediaMaxBytes,
+        optimizeImages: false,
+      });
+      const ext = path.extname(loaded.fileName ?? "file").toLowerCase();
+      const isImage = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".ico", ".tiff"].includes(
+        ext,
+      );
+
+      if (lastPartial) {
+        committedText += lastPartial;
+        lastPartial = "";
+      }
+
+      if (isImage) {
+        const { imageKey } = await uploadImageFeishu({ cfg, image: loaded.buffer, accountId });
+        committedText += `\n![image](${imageKey})\n`;
+      } else {
+        committedText += `\n📎 [${loaded.fileName ?? "file"}](${mediaUrl})\n`;
+      }
+
+      streamText = committedText;
+      partialUpdateQueue = partialUpdateQueue.then(async () => {
+        if (streamingStartPromise) await streamingStartPromise;
+        if (streaming?.isActive()) await streaming.update(streamText);
+      });
+      return true;
+    } catch (err) {
+      params.runtime.error?.(`feishu: embed media in stream failed: ${String(err)}`);
+      return false;
+    }
   };
 
   const { dispatcher, replyOptions, markDispatchIdle } =
@@ -191,22 +263,31 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
 
           if (streaming?.isActive()) {
-            if (info?.kind === "final") {
-              streamText = text;
-              await closeStreaming();
-            }
-            // Send media even when streaming handled the text
             if (hasMedia) {
               for (const mediaUrl of mediaList) {
-                await sendMediaFeishu({
-                  cfg,
-                  to: chatId,
-                  mediaUrl,
-                  replyToMessageId: sendReplyToMessageId,
-                  replyInThread,
-                  accountId,
-                });
+                const embedded = await embedMediaInStream(mediaUrl);
+                if (!embedded) {
+                  await sendMediaFeishu({
+                    cfg,
+                    to: chatId,
+                    mediaUrl,
+                    replyToMessageId: sendReplyToMessageId,
+                    replyInThread,
+                    accountId,
+                  });
+                }
               }
+            }
+            if (info?.kind === "final") {
+              // When outbound adapter wrote to the card, the final AI text is likely
+              // a post-tool confirmation — close with committed content only.
+              // Otherwise, use streamText from onPartialReply when available.
+              if (outboundAppended) {
+                streamText = committedText;
+              } else if (!streamText) {
+                streamText = text;
+              }
+              await closeStreaming();
             }
             return;
           }
@@ -289,8 +370,20 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             if (!payload.text || payload.text === lastPartial) {
               return;
             }
+
+            // Suppress short post-tool confirmation text (e.g. "NO", "Done").
+            // Only suppress while the accumulated text stays under the threshold;
+            // once it grows beyond that it's likely genuine follow-up content.
+            if (outboundAppended) {
+              const SUPPRESS_MAX_CHARS = 15;
+              if (payload.text.length <= SUPPRESS_MAX_CHARS) {
+                return;
+              }
+              outboundAppended = false;
+            }
+
             lastPartial = payload.text;
-            streamText = payload.text;
+            streamText = committedText + payload.text;
             partialUpdateQueue = partialUpdateQueue.then(async () => {
               if (streamingStartPromise) {
                 await streamingStartPromise;
