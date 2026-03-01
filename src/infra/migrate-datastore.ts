@@ -11,35 +11,10 @@ const KV_TABLE = "openclaw_kv";
 const UPGRADE_SENTINEL = "_migration/fs-to-db";
 const DOWNGRADE_MARKER = ".migrated-from-db";
 
-/** Patterns to exclude from FS→DB migration scan. */
-const EXCLUDED_PATTERNS: RegExp[] = [
-  /^openclaw\.json$/,
-  /^\.env$/,
-  /^media\//,
-  /^logs\//,
-  /^sessions\/.*\.jsonl$/,
-  // WhatsApp Baileys auth files
-  /^baileys\//,
-  /^auth_info/,
-  // Temp/backup/lock files
-  /\.bak$/,
-  /\.tmp$/,
-  /\.lock$/,
-];
-
-/**
- * Check if a relative file path (from stateDir) should be excluded from migration.
- */
-function isExcluded(relPath: string): boolean {
-  // Normalize to forward slashes for matching
-  const normalized = relPath.replace(/\\/g, "/");
-  return EXCLUDED_PATTERNS.some((pat) => pat.test(normalized));
-}
-
 /**
  * Recursively collect all .json files under a directory.
  */
-function collectJsonFiles(dir: string, base: string): string[] {
+function collectJsonFiles(dir: string): string[] {
   const results: string[] = [];
   let entries: fs.Dirent[];
   try {
@@ -49,13 +24,10 @@ function collectJsonFiles(dir: string, base: string): string[] {
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
-    const rel = path.relative(base, full);
     if (entry.isDirectory()) {
-      results.push(...collectJsonFiles(full, base));
+      results.push(...collectJsonFiles(full));
     } else if (entry.isFile() && entry.name.endsWith(".json")) {
-      if (!isExcluded(rel)) {
-        results.push(full);
-      }
+      results.push(full);
     }
   }
   return results;
@@ -70,7 +42,7 @@ export async function migrateFsToDb(pool: Pool, stateDir: string): Promise<numbe
     return 0;
   }
 
-  const files = collectJsonFiles(stateDir, stateDir);
+  const files = collectJsonFiles(stateDir);
   if (files.length === 0) {
     return 0;
   }

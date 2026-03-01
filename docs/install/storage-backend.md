@@ -91,11 +91,9 @@ OpenClaw automatically migrates state when you switch between backends. No manua
 
 Set `OPENCLAW_DATASTORE=database` and `OPENCLAW_STATE_DB_URL`. On the next startup, OpenClaw will:
 
-1. Scan your `~/.openclaw/` directory for JSON state files
+1. Scan your `~/.openclaw/` directory for all JSON files
 2. Import them into the `openclaw_kv` table (existing DB rows are never overwritten)
 3. Write a sentinel key (`_migration/fs-to-db`) to prevent re-running
-
-Only JSON state files (auth profiles, agent config, cron jobs, etc.) are imported. Non-state files like media, logs, and session transcripts are skipped automatically.
 
 <Tip>
 Your filesystem files are left untouched. If you switch back, they are still there.

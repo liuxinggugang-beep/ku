@@ -114,25 +114,15 @@ describe("migrate-datastore", () => {
       expect(insertQueries.length).toBe(2);
     });
 
-    it("skips excluded files (media, logs, bak, tmp, lock, sessions)", async () => {
-      // Create files that should be excluded
+    it("imports all JSON files including nested directories", async () => {
       fs.mkdirSync(path.join(tmpDir, "media"), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, "media", "photo.json"), "{}");
-      fs.mkdirSync(path.join(tmpDir, "logs"), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, "logs", "app.json"), "{}");
-      fs.writeFileSync(path.join(tmpDir, "openclaw.json"), "{}");
-      fs.writeFileSync(path.join(tmpDir, "something.bak"), "{}");
-      fs.writeFileSync(path.join(tmpDir, "something.tmp"), "{}");
-      fs.writeFileSync(path.join(tmpDir, "something.lock"), "{}");
-      fs.mkdirSync(path.join(tmpDir, "sessions"), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, "sessions", "s1.jsonl"), "not json");
-
-      // Create one valid file that should be included
+      fs.writeFileSync(path.join(tmpDir, "media", "meta.json"), JSON.stringify({ type: "image" }));
+      fs.writeFileSync(path.join(tmpDir, "openclaw.json"), JSON.stringify({ version: 1 }));
       fs.writeFileSync(path.join(tmpDir, "valid.json"), JSON.stringify({ ok: true }));
 
       const count = await migrateFsToDb(mockPool as never, tmpDir);
 
-      expect(count).toBe(1);
+      expect(count).toBe(3);
     });
 
     it("returns 0 when state directory does not exist", async () => {
