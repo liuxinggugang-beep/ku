@@ -2,6 +2,29 @@ import fs from "node:fs";
 import path from "node:path";
 
 const MAX_CONTEXT_CHARS = 3000;
+const DEPRECATED_POST_COMPACTION_HINTS = [
+  /workflow_auto\.md/i,
+  /memory\/\\d\{4\}-\\d\{2\}-\\d\{2\}\\.md/i,
+] as const;
+
+export function stripDeprecatedPostCompactionHints(content: string): string {
+  if (!content) {
+    return content;
+  }
+  return content
+    .split("\n")
+    .filter((line) => !DEPRECATED_POST_COMPACTION_HINTS.some((pattern) => pattern.test(line)))
+    .join("\n")
+    .trim();
+}
+
+function hasSectionBody(section: string): boolean {
+  const lines = section.split("\n");
+  if (lines.length <= 1) {
+    return false;
+  }
+  return lines.slice(1).join("\n").trim().length > 0;
+}
 
 /**
  * Read critical sections from workspace AGENTS.md for post-compaction injection.
@@ -25,7 +48,13 @@ export async function readPostCompactionContext(workspaceDir: string): Promise<s
       return null;
     }
 
-    const combined = sections.join("\n\n");
+    const sanitizedSections = sections
+      .map((section) => stripDeprecatedPostCompactionHints(section))
+      .filter((section) => section.length > 0 && hasSectionBody(section));
+    if (sanitizedSections.length === 0) {
+      return null;
+    }
+    const combined = sanitizedSections.join("\n\n");
     const safeContent =
       combined.length > MAX_CONTEXT_CHARS
         ? combined.slice(0, MAX_CONTEXT_CHARS) + "\n...[truncated]..."
