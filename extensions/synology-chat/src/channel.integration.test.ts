@@ -1,5 +1,5 @@
-import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type RegisteredRoute = {
@@ -37,13 +37,15 @@ vi.mock("./client.js", () => ({
 const { createSynologyChatPlugin } = await import("./channel.js");
 
 function makeReq(method: string, body: string): IncomingMessage {
-  const req = new EventEmitter() as IncomingMessage;
-  req.method = method;
-  req.socket = { remoteAddress: "127.0.0.1" } as any;
-  process.nextTick(() => {
-    req.emit("data", Buffer.from(body));
-    req.emit("end");
+  const readable = new Readable({
+    read() {
+      this.push(Buffer.from(body));
+      this.push(null);
+    },
   });
+  const req = readable as unknown as IncomingMessage;
+  req.method = method;
+  (req as any).socket = { remoteAddress: "127.0.0.1" };
   return req;
 }
 
@@ -124,6 +126,8 @@ describe("Synology channel wiring integration", () => {
     expect(res._body).toContain("not authorized");
     expect(dispatchReplyWithBufferedBlockDispatcher).not.toHaveBeenCalled();
 
-    started.stop();
+    if (started && typeof started === "object" && "stop" in started) {
+      (started as { stop: () => void }).stop();
+    }
   });
 });
