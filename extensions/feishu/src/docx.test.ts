@@ -360,9 +360,6 @@ describe("feishu_doc image fetch hardening", () => {
     expect(result.details.error).toContain("no document_id");
   });
 
-  // Tests 9 & 10: keep inline registration — these tests manage temp files
-  // and need isolated setup that doesn't fit the shared beforeEach pattern.
-
   it("uploads local file to doc via upload_file action", async () => {
     blockChildrenCreateMock.mockResolvedValueOnce({
       code: 0,
@@ -374,27 +371,9 @@ describe("feishu_doc image fetch hardening", () => {
     const localPath = join(tmpdir(), `feishu-docx-upload-${Date.now()}.txt`);
     await fs.writeFile(localPath, "hello from local file", "utf8");
 
-    const registerTool = vi.fn();
-    registerFeishuDocTools({
-      config: {
-        channels: {
-          feishu: {
-            appId: "app_id",
-            appSecret: "app_secret",
-          },
-        },
-      } as any,
-      logger: { debug: vi.fn(), info: vi.fn() } as any,
-      registerTool,
-    } as any);
+    expect(feishuDocTool).toBeDefined();
 
-    const uploadFileTool = registerTool.mock.calls
-      .map((call) => call[0])
-      .map((tool) => (typeof tool === "function" ? tool({}) : tool))
-      .find((tool) => tool.name === "feishu_doc");
-    expect(uploadFileTool).toBeDefined();
-
-    const result = await uploadFileTool.execute("tool-call", {
+    const result = await feishuDocTool.execute("tool-call", {
       action: "upload_file",
       doc_token: "doc_1",
       file_path: localPath,
@@ -435,27 +414,9 @@ describe("feishu_doc image fetch hardening", () => {
     await fs.writeFile(localPath, "hello from local file", "utf8");
 
     try {
-      const registerTool = vi.fn();
-      registerFeishuDocTools({
-        config: {
-          channels: {
-            feishu: {
-              appId: "app_id",
-              appSecret: "app_secret",
-            },
-          },
-        } as any,
-        logger: { debug: vi.fn(), info: vi.fn() } as any,
-        registerTool,
-      } as any);
+      expect(feishuDocTool).toBeDefined();
 
-      const uploadFileTool = registerTool.mock.calls
-        .map((call) => call[0])
-        .map((tool) => (typeof tool === "function" ? tool({}) : tool))
-        .find((tool) => tool.name === "feishu_doc");
-      expect(uploadFileTool).toBeDefined();
-
-      const result = await uploadFileTool.execute("tool-call", {
+      const result = await feishuDocTool.execute("tool-call", {
         action: "upload_file",
         doc_token: "doc_1",
         file_path: localPath,
