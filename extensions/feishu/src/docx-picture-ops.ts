@@ -1,4 +1,5 @@
 import type * as Lark from "@larksuiteoapi/node-sdk";
+import { MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH } from "./docx-table-ops.js";
 
 /**
  * Read image pixel width from a PNG or JPEG buffer without external

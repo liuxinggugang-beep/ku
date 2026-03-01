@@ -9,12 +9,7 @@ import { listEnabledFeishuAccounts } from "./accounts.js";
 import { FeishuDocSchema, type FeishuDocParams } from "./doc-schema.js";
 import { BATCH_SIZE, insertBlocksInBatches } from "./docx-batch-insert.js";
 import { updateColorText } from "./docx-color-text.js";
-import {
-  getImageWidth,
-  MIN_COLUMN_WIDTH,
-  MAX_COLUMN_WIDTH,
-  patchTableColumnWidthForImage,
-} from "./docx-picture-ops.js";
+import { getImageWidth, patchTableColumnWidthForImage } from "./docx-picture-ops.js";
 import {
   cleanBlocksForDescendant,
   insertTableRow,
@@ -740,9 +735,10 @@ async function uploadFileBlock(
 ) {
   const blockId = parentBlockId ?? docToken;
 
-  // Feishu API does not allow creating empty file blocks (block_type 23).
-  // Workaround: create a placeholder text block, then replace it with file content.
-  // Actually, file blocks need a different approach: use markdown link as placeholder.
+  // Feishu does not support creating file blocks (block_type 23) directly via the
+  // block API. Workaround: insert a markdown-link placeholder block to reserve a
+  // document position, immediately delete it, then upload the file to Feishu Drive
+  // and return the file_token for the caller to reference.
   const upload = await resolveUploadInput(url, filePath, maxBytes, filename);
 
   // Create a placeholder text block first
