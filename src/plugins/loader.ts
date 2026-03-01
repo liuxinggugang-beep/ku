@@ -534,6 +534,7 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
       // (e.g. /var/... vs /private/var/... on macOS). Canonical boundary checks
       // still enforce containment; skip lexical pre-check to avoid false escapes.
       skipLexicalRootCheck: true,
+      rejectHardlinks: false,
     });
     if (!opened.ok) {
       record.status = "error";
