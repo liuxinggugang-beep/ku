@@ -12,6 +12,10 @@ const runtime = {
 
 const loadConfig = vi.fn();
 const runCommandWithTimeout = vi.fn();
+const resolveCommandSecretRefsViaGateway = vi.fn(async ({ config }: { config: unknown }) => ({
+  resolvedConfig: config,
+  diagnostics: [],
+}));
 const qrGenerate = vi.fn((_input, _opts, cb: (output: string) => void) => {
   cb("ASCII-QR");
 });
@@ -19,6 +23,7 @@ const qrGenerate = vi.fn((_input, _opts, cb: (output: string) => void) => {
 vi.mock("../runtime.js", () => ({ defaultRuntime: runtime }));
 vi.mock("../config/config.js", () => ({ loadConfig }));
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout }));
+vi.mock("./command-secret-gateway.js", () => ({ resolveCommandSecretRefsViaGateway }));
 vi.mock("qrcode-terminal", () => ({
   default: {
     generate: qrGenerate,
@@ -91,6 +96,7 @@ describe("registerQrCli", () => {
     });
     expect(runtime.log).toHaveBeenCalledWith(expected);
     expect(qrGenerate).not.toHaveBeenCalled();
+    expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
   });
 
   it("renders ASCII QR by default", async () => {
@@ -129,6 +135,60 @@ describe("registerQrCli", () => {
     expect(runtime.log).toHaveBeenCalledWith(expected);
   });
 
+  it("skips local password SecretRef resolution when --token override is provided", async () => {
+    loadConfig.mockReturnValue({
+      secrets: {
+        providers: {
+          default: { source: "env" },
+        },
+      },
+      gateway: {
+        bind: "custom",
+        customBindHost: "gateway.local",
+        auth: {
+          mode: "password",
+          password: { source: "env", provider: "default", id: "MISSING_LOCAL_GATEWAY_PASSWORD" },
+        },
+      },
+    });
+
+    await runQr(["--setup-code-only", "--token", "override-token"]);
+
+    const expected = encodePairingSetupCode({
+      url: "ws://gateway.local:18789",
+      token: "override-token",
+    });
+    expect(runtime.log).toHaveBeenCalledWith(expected);
+  });
+
+  it("resolves local gateway auth password SecretRefs before setup code generation", async () => {
+    vi.stubEnv("QR_LOCAL_GATEWAY_PASSWORD", "local-password-secret");
+    loadConfig.mockReturnValue({
+      secrets: {
+        providers: {
+          default: { source: "env" },
+        },
+      },
+      gateway: {
+        bind: "custom",
+        customBindHost: "gateway.local",
+        auth: {
+          mode: "password",
+          password: { source: "env", provider: "default", id: "QR_LOCAL_GATEWAY_PASSWORD" },
+        },
+      },
+    });
+
+    await runQr(["--setup-code-only"]);
+
+    const expected = encodePairingSetupCode({
+      url: "ws://gateway.local:18789",
+      password: "local-password-secret",
+    });
+    expect(runtime.log).toHaveBeenCalledWith(expected);
+    expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
+  });
+
   it("exits with error when gateway config is not pairable", async () => {
     loadConfig.mockReturnValue({
       gateway: {
@@ -152,6 +212,12 @@ describe("registerQrCli", () => {
       token: "remote-tok",
     });
     expect(runtime.log).toHaveBeenCalledWith(expected);
+    expect(resolveCommandSecretRefsViaGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandName: "qr --remote",
+        targetIds: new Set(["gateway.remote.token", "gateway.remote.password"]),
+      }),
+    );
   });
 
   it.each([

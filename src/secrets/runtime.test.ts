@@ -10,13 +10,26 @@ import {
   prepareSecretsRuntimeSnapshot,
 } from "./runtime.js";
 
+function asConfig(value: unknown): OpenClawConfig {
+  return value as OpenClawConfig;
+}
+
 describe("secrets runtime snapshot", () => {
   afterEach(() => {
     clearSecretsRuntimeSnapshot();
   });
 
   it("resolves env refs for config and auth profiles", async () => {
-    const config: OpenClawConfig = {
+    const config = asConfig({
+      agents: {
+        defaults: {
+          memorySearch: {
+            remote: {
+              apiKey: { source: "env", provider: "default", id: "MEMORY_REMOTE_API_KEY" },
+            },
+          },
+        },
+      },
       models: {
         providers: {
           openai: {
@@ -34,7 +47,57 @@ describe("secrets runtime snapshot", () => {
           },
         },
       },
-    };
+      talk: {
+        apiKey: { source: "env", provider: "default", id: "TALK_API_KEY" },
+        providers: {
+          elevenlabs: {
+            apiKey: { source: "env", provider: "default", id: "TALK_PROVIDER_API_KEY" },
+          },
+        },
+      },
+      gateway: {
+        remote: {
+          token: { source: "env", provider: "default", id: "REMOTE_GATEWAY_TOKEN" },
+          password: { source: "env", provider: "default", id: "REMOTE_GATEWAY_PASSWORD" },
+        },
+      },
+      channels: {
+        telegram: {
+          botToken: { source: "env", provider: "default", id: "TELEGRAM_BOT_TOKEN_REF" },
+          webhookUrl: "https://example.test/telegram-webhook",
+          webhookSecret: { source: "env", provider: "default", id: "TELEGRAM_WEBHOOK_SECRET_REF" },
+          accounts: {
+            work: {
+              botToken: {
+                source: "env",
+                provider: "default",
+                id: "TELEGRAM_WORK_BOT_TOKEN_REF",
+              },
+            },
+          },
+        },
+        slack: {
+          mode: "http",
+          signingSecret: { source: "env", provider: "default", id: "SLACK_SIGNING_SECRET_REF" },
+          accounts: {
+            work: {
+              botToken: { source: "env", provider: "default", id: "SLACK_WORK_BOT_TOKEN_REF" },
+              appToken: { source: "env", provider: "default", id: "SLACK_WORK_APP_TOKEN_REF" },
+            },
+          },
+        },
+      },
+      tools: {
+        web: {
+          search: {
+            apiKey: { source: "env", provider: "default", id: "WEB_SEARCH_API_KEY" },
+            gemini: {
+              apiKey: { source: "env", provider: "default", id: "WEB_SEARCH_GEMINI_API_KEY" },
+            },
+          },
+        },
+      },
+    });
 
     const snapshot = await prepareSecretsRuntimeSnapshot({
       config,
@@ -42,6 +105,19 @@ describe("secrets runtime snapshot", () => {
         OPENAI_API_KEY: "sk-env-openai",
         GITHUB_TOKEN: "ghp-env-token",
         REVIEW_SKILL_API_KEY: "sk-skill-ref",
+        MEMORY_REMOTE_API_KEY: "mem-ref-key",
+        TALK_API_KEY: "talk-ref-key",
+        TALK_PROVIDER_API_KEY: "talk-provider-ref-key",
+        REMOTE_GATEWAY_TOKEN: "remote-token-ref",
+        REMOTE_GATEWAY_PASSWORD: "remote-password-ref",
+        TELEGRAM_BOT_TOKEN_REF: "telegram-bot-ref",
+        TELEGRAM_WEBHOOK_SECRET_REF: "telegram-webhook-ref",
+        TELEGRAM_WORK_BOT_TOKEN_REF: "telegram-work-ref",
+        SLACK_SIGNING_SECRET_REF: "slack-signing-ref",
+        SLACK_WORK_BOT_TOKEN_REF: "slack-work-bot-ref",
+        SLACK_WORK_APP_TOKEN_REF: "slack-work-app-ref",
+        WEB_SEARCH_API_KEY: "web-search-ref",
+        WEB_SEARCH_GEMINI_API_KEY: "web-search-gemini-ref",
       },
       agentDirs: ["/tmp/openclaw-agent-main"],
       loadAuthStore: () => ({
@@ -70,7 +146,24 @@ describe("secrets runtime snapshot", () => {
 
     expect(snapshot.config.models?.providers?.openai?.apiKey).toBe("sk-env-openai");
     expect(snapshot.config.skills?.entries?.["review-pr"]?.apiKey).toBe("sk-skill-ref");
-    expect(snapshot.warnings).toHaveLength(2);
+    expect(snapshot.config.agents?.defaults?.memorySearch?.remote?.apiKey).toBe("mem-ref-key");
+    expect(snapshot.config.talk?.apiKey).toBe("talk-ref-key");
+    expect(snapshot.config.talk?.providers?.elevenlabs?.apiKey).toBe("talk-provider-ref-key");
+    expect(snapshot.config.gateway?.remote?.token).toBe("remote-token-ref");
+    expect(snapshot.config.gateway?.remote?.password).toBe("remote-password-ref");
+    expect(snapshot.config.channels?.telegram?.botToken).toEqual({
+      source: "env",
+      provider: "default",
+      id: "TELEGRAM_BOT_TOKEN_REF",
+    });
+    expect(snapshot.config.channels?.telegram?.webhookSecret).toBe("telegram-webhook-ref");
+    expect(snapshot.config.channels?.telegram?.accounts?.work?.botToken).toBe("telegram-work-ref");
+    expect(snapshot.config.channels?.slack?.signingSecret).toBe("slack-signing-ref");
+    expect(snapshot.config.channels?.slack?.accounts?.work?.botToken).toBe("slack-work-bot-ref");
+    expect(snapshot.config.channels?.slack?.accounts?.work?.appToken).toBe("slack-work-app-ref");
+    expect(snapshot.config.tools?.web?.search?.apiKey).toBe("web-search-ref");
+    expect(snapshot.config.tools?.web?.search?.gemini?.apiKey).toBe("web-search-gemini-ref");
+    expect(snapshot.warnings).toHaveLength(3);
     expect(snapshot.authStores[0]?.store.profiles["openai:default"]).toMatchObject({
       type: "api_key",
       key: "sk-env-openai",
@@ -109,7 +202,7 @@ describe("secrets runtime snapshot", () => {
       );
       await fs.chmod(secretsPath, 0o600);
 
-      const config: OpenClawConfig = {
+      const config = asConfig({
         secrets: {
           providers: {
             default: {
@@ -131,7 +224,7 @@ describe("secrets runtime snapshot", () => {
             },
           },
         },
-      };
+      });
 
       const snapshot = await prepareSecretsRuntimeSnapshot({
         config,
@@ -157,7 +250,7 @@ describe("secrets runtime snapshot", () => {
 
       await expect(
         prepareSecretsRuntimeSnapshot({
-          config: {
+          config: asConfig({
             secrets: {
               providers: {
                 default: {
@@ -176,7 +269,7 @@ describe("secrets runtime snapshot", () => {
                 },
               },
             },
-          },
+          }),
           agentDirs: ["/tmp/openclaw-agent-main"],
           loadAuthStore: () => ({ version: 1, profiles: {} }),
         }),
@@ -188,7 +281,7 @@ describe("secrets runtime snapshot", () => {
 
   it("activates runtime snapshots for loadConfig and ensureAuthProfileStore", async () => {
     const prepared = await prepareSecretsRuntimeSnapshot({
-      config: {
+      config: asConfig({
         models: {
           providers: {
             openai: {
@@ -198,7 +291,7 @@ describe("secrets runtime snapshot", () => {
             },
           },
         },
-      },
+      }),
       env: { OPENAI_API_KEY: "sk-runtime" },
       agentDirs: ["/tmp/openclaw-agent-main"],
       loadAuthStore: () => ({
@@ -221,6 +314,722 @@ describe("secrets runtime snapshot", () => {
       type: "api_key",
       key: "sk-runtime",
     });
+  });
+
+  it("skips inactive-surface refs and emits diagnostics", async () => {
+    const config = asConfig({
+      agents: {
+        defaults: {
+          memorySearch: {
+            enabled: false,
+            remote: {
+              apiKey: { source: "env", provider: "default", id: "DISABLED_MEMORY_API_KEY" },
+            },
+          },
+        },
+      },
+      gateway: {
+        auth: {
+          mode: "token",
+          password: { source: "env", provider: "default", id: "DISABLED_GATEWAY_PASSWORD" },
+        },
+      },
+      channels: {
+        telegram: {
+          botToken: { source: "env", provider: "default", id: "DISABLED_TELEGRAM_BASE_TOKEN" },
+          accounts: {
+            disabled: {
+              enabled: false,
+              botToken: {
+                source: "env",
+                provider: "default",
+                id: "DISABLED_TELEGRAM_ACCOUNT_TOKEN",
+              },
+            },
+          },
+        },
+      },
+      tools: {
+        web: {
+          search: {
+            enabled: false,
+            apiKey: { source: "env", provider: "default", id: "DISABLED_WEB_SEARCH_API_KEY" },
+            gemini: {
+              apiKey: {
+                source: "env",
+                provider: "default",
+                id: "DISABLED_WEB_SEARCH_GEMINI_API_KEY",
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config,
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.telegram?.botToken).toEqual({
+      source: "env",
+      provider: "default",
+      id: "DISABLED_TELEGRAM_BASE_TOKEN",
+    });
+    expect(
+      snapshot.warnings.filter(
+        (warning) => warning.code === "SECRETS_REF_IGNORED_INACTIVE_SURFACE",
+      ),
+    ).toHaveLength(6);
+    expect(snapshot.warnings.map((warning) => warning.path)).toEqual(
+      expect.arrayContaining([
+        "agents.defaults.memorySearch.remote.apiKey",
+        "gateway.auth.password",
+        "channels.telegram.botToken",
+        "channels.telegram.accounts.disabled.botToken",
+        "tools.web.search.apiKey",
+        "tools.web.search.gemini.apiKey",
+      ]),
+    );
+  });
+
+  it("treats gateway.remote refs as inactive when local auth credentials are configured", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        gateway: {
+          mode: "local",
+          auth: {
+            mode: "password",
+            token: "local-token",
+            password: "local-password",
+          },
+          remote: {
+            enabled: true,
+            token: { source: "env", provider: "default", id: "MISSING_REMOTE_TOKEN" },
+            password: { source: "env", provider: "default", id: "MISSING_REMOTE_PASSWORD" },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.gateway?.remote?.token).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_REMOTE_TOKEN",
+    });
+    expect(snapshot.config.gateway?.remote?.password).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_REMOTE_PASSWORD",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toEqual(
+      expect.arrayContaining(["gateway.remote.token", "gateway.remote.password"]),
+    );
+  });
+
+  it("treats defaults memorySearch ref as inactive when all enabled agents disable memorySearch", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        agents: {
+          defaults: {
+            memorySearch: {
+              remote: {
+                apiKey: {
+                  source: "env",
+                  provider: "default",
+                  id: "DEFAULT_MEMORY_REMOTE_API_KEY",
+                },
+              },
+            },
+          },
+          list: [
+            {
+              enabled: true,
+              memorySearch: {
+                enabled: false,
+              },
+            },
+          ],
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.agents?.defaults?.memorySearch?.remote?.apiKey).toEqual({
+      source: "env",
+      provider: "default",
+      id: "DEFAULT_MEMORY_REMOTE_API_KEY",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "agents.defaults.memorySearch.remote.apiKey",
+    );
+  });
+
+  it("fails when enabled channel surfaces contain unresolved refs", async () => {
+    await expect(
+      prepareSecretsRuntimeSnapshot({
+        config: asConfig({
+          channels: {
+            telegram: {
+              botToken: {
+                source: "env",
+                provider: "default",
+                id: "MISSING_ENABLED_TELEGRAM_TOKEN",
+              },
+              accounts: {
+                work: {
+                  enabled: true,
+                },
+              },
+            },
+          },
+        }),
+        env: {},
+        agentDirs: ["/tmp/openclaw-agent-main"],
+        loadAuthStore: () => ({ version: 1, profiles: {} }),
+      }),
+    ).rejects.toThrow('Environment variable "MISSING_ENABLED_TELEGRAM_TOKEN" is missing or empty.');
+  });
+
+  it("treats top-level Telegram token as inactive when all enabled accounts override it", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          telegram: {
+            botToken: {
+              source: "env",
+              provider: "default",
+              id: "UNUSED_TELEGRAM_BASE_TOKEN",
+            },
+            accounts: {
+              work: {
+                enabled: true,
+                botToken: {
+                  source: "env",
+                  provider: "default",
+                  id: "TELEGRAM_WORK_TOKEN",
+                },
+              },
+              disabled: {
+                enabled: false,
+              },
+            },
+          },
+        },
+      }),
+      env: {
+        TELEGRAM_WORK_TOKEN: "telegram-work-token",
+      },
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.telegram?.accounts?.work?.botToken).toBe(
+      "telegram-work-token",
+    );
+    expect(snapshot.config.channels?.telegram?.botToken).toEqual({
+      source: "env",
+      provider: "default",
+      id: "UNUSED_TELEGRAM_BASE_TOKEN",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.telegram.botToken",
+    );
+  });
+
+  it("treats Telegram account overrides as enabled when account.enabled is omitted", async () => {
+    await expect(
+      prepareSecretsRuntimeSnapshot({
+        config: asConfig({
+          channels: {
+            telegram: {
+              enabled: true,
+              accounts: {
+                inheritedEnabled: {
+                  botToken: {
+                    source: "env",
+                    provider: "default",
+                    id: "MISSING_INHERITED_TELEGRAM_ACCOUNT_TOKEN",
+                  },
+                },
+              },
+            },
+          },
+        }),
+        env: {},
+        agentDirs: ["/tmp/openclaw-agent-main"],
+        loadAuthStore: () => ({ version: 1, profiles: {} }),
+      }),
+    ).rejects.toThrow(
+      'Environment variable "MISSING_INHERITED_TELEGRAM_ACCOUNT_TOKEN" is missing or empty.',
+    );
+  });
+
+  it("treats Telegram webhookSecret refs as inactive when webhook mode is not configured", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          telegram: {
+            webhookSecret: {
+              source: "env",
+              provider: "default",
+              id: "MISSING_TELEGRAM_WEBHOOK_SECRET",
+            },
+            accounts: {
+              work: {
+                enabled: true,
+              },
+            },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.telegram?.webhookSecret).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_TELEGRAM_WEBHOOK_SECRET",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.telegram.webhookSecret",
+    );
+  });
+
+  it("treats Telegram top-level botToken refs as inactive when tokenFile is configured", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          telegram: {
+            tokenFile: "/tmp/telegram-bot-token",
+            botToken: {
+              source: "env",
+              provider: "default",
+              id: "MISSING_TELEGRAM_BOT_TOKEN",
+            },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.telegram?.botToken).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_TELEGRAM_BOT_TOKEN",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.telegram.botToken",
+    );
+  });
+
+  it("treats Telegram account botToken refs as inactive when account tokenFile is configured", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          telegram: {
+            accounts: {
+              work: {
+                enabled: true,
+                tokenFile: "/tmp/telegram-work-bot-token",
+                botToken: {
+                  source: "env",
+                  provider: "default",
+                  id: "MISSING_TELEGRAM_WORK_BOT_TOKEN",
+                },
+              },
+            },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.telegram?.accounts?.work?.botToken).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_TELEGRAM_WORK_BOT_TOKEN",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.telegram.accounts.work.botToken",
+    );
+  });
+
+  it("treats Slack signingSecret refs as inactive when mode is socket", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          slack: {
+            mode: "socket",
+            signingSecret: {
+              source: "env",
+              provider: "default",
+              id: "MISSING_SLACK_SIGNING_SECRET",
+            },
+            accounts: {
+              work: {
+                enabled: true,
+                mode: "socket",
+              },
+            },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.slack?.signingSecret).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_SLACK_SIGNING_SECRET",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.slack.signingSecret",
+    );
+  });
+
+  it("treats top-level Google Chat serviceAccount as inactive when enabled accounts use serviceAccountRef", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          googlechat: {
+            serviceAccount: {
+              source: "env",
+              provider: "default",
+              id: "MISSING_GOOGLECHAT_BASE_SERVICE_ACCOUNT",
+            },
+            accounts: {
+              work: {
+                enabled: true,
+                serviceAccountRef: {
+                  source: "env",
+                  provider: "default",
+                  id: "GOOGLECHAT_WORK_SERVICE_ACCOUNT",
+                },
+              },
+            },
+          },
+        },
+      }),
+      env: {
+        GOOGLECHAT_WORK_SERVICE_ACCOUNT: "work-service-account-json",
+      },
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.googlechat?.serviceAccount).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_GOOGLECHAT_BASE_SERVICE_ACCOUNT",
+    });
+    expect(snapshot.config.channels?.googlechat?.accounts?.work?.serviceAccount).toBe(
+      "work-service-account-json",
+    );
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.googlechat.serviceAccount",
+    );
+  });
+
+  it("treats Discord PluralKit token refs as inactive when PluralKit is disabled", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          discord: {
+            pluralkit: {
+              enabled: false,
+              token: {
+                source: "env",
+                provider: "default",
+                id: "MISSING_DISCORD_PLURALKIT_TOKEN",
+              },
+            },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.discord?.pluralkit?.token).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_DISCORD_PLURALKIT_TOKEN",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.discord.pluralkit.token",
+    );
+  });
+
+  it("treats Discord voice TTS refs as inactive when voice is disabled", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          discord: {
+            voice: {
+              enabled: false,
+              tts: {
+                openai: {
+                  apiKey: {
+                    source: "env",
+                    provider: "default",
+                    id: "MISSING_DISCORD_VOICE_TTS_OPENAI",
+                  },
+                },
+              },
+            },
+            accounts: {
+              work: {
+                enabled: true,
+                voice: {
+                  enabled: false,
+                  tts: {
+                    openai: {
+                      apiKey: {
+                        source: "env",
+                        provider: "default",
+                        id: "MISSING_DISCORD_WORK_VOICE_TTS_OPENAI",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      env: {},
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.discord?.voice?.tts?.openai?.apiKey).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_DISCORD_VOICE_TTS_OPENAI",
+    });
+    expect(snapshot.config.channels?.discord?.accounts?.work?.voice?.tts?.openai?.apiKey).toEqual({
+      source: "env",
+      provider: "default",
+      id: "MISSING_DISCORD_WORK_VOICE_TTS_OPENAI",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toEqual(
+      expect.arrayContaining([
+        "channels.discord.voice.tts.openai.apiKey",
+        "channels.discord.accounts.work.voice.tts.openai.apiKey",
+      ]),
+    );
+  });
+
+  it("handles Discord nested inheritance for enabled and disabled accounts", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          discord: {
+            voice: {
+              tts: {
+                openai: {
+                  apiKey: { source: "env", provider: "default", id: "DISCORD_BASE_TTS_OPENAI" },
+                },
+              },
+            },
+            pluralkit: {
+              token: { source: "env", provider: "default", id: "DISCORD_BASE_PK_TOKEN" },
+            },
+            accounts: {
+              enabledInherited: {
+                enabled: true,
+              },
+              enabledOverride: {
+                enabled: true,
+                voice: {
+                  tts: {
+                    openai: {
+                      apiKey: {
+                        source: "env",
+                        provider: "default",
+                        id: "DISCORD_ENABLED_OVERRIDE_TTS_OPENAI",
+                      },
+                    },
+                  },
+                },
+              },
+              disabledOverride: {
+                enabled: false,
+                voice: {
+                  tts: {
+                    openai: {
+                      apiKey: {
+                        source: "env",
+                        provider: "default",
+                        id: "DISCORD_DISABLED_OVERRIDE_TTS_OPENAI",
+                      },
+                    },
+                  },
+                },
+                pluralkit: {
+                  token: {
+                    source: "env",
+                    provider: "default",
+                    id: "DISCORD_DISABLED_OVERRIDE_PK_TOKEN",
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      env: {
+        DISCORD_BASE_TTS_OPENAI: "base-tts-openai",
+        DISCORD_BASE_PK_TOKEN: "base-pk-token",
+        DISCORD_ENABLED_OVERRIDE_TTS_OPENAI: "enabled-override-tts-openai",
+      },
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(snapshot.config.channels?.discord?.voice?.tts?.openai?.apiKey).toBe("base-tts-openai");
+    expect(snapshot.config.channels?.discord?.pluralkit?.token).toBe("base-pk-token");
+    expect(
+      snapshot.config.channels?.discord?.accounts?.enabledOverride?.voice?.tts?.openai?.apiKey,
+    ).toBe("enabled-override-tts-openai");
+    expect(
+      snapshot.config.channels?.discord?.accounts?.disabledOverride?.voice?.tts?.openai?.apiKey,
+    ).toEqual({
+      source: "env",
+      provider: "default",
+      id: "DISCORD_DISABLED_OVERRIDE_TTS_OPENAI",
+    });
+    expect(snapshot.config.channels?.discord?.accounts?.disabledOverride?.pluralkit?.token).toEqual(
+      {
+        source: "env",
+        provider: "default",
+        id: "DISCORD_DISABLED_OVERRIDE_PK_TOKEN",
+      },
+    );
+    expect(snapshot.warnings.map((warning) => warning.path)).toEqual(
+      expect.arrayContaining([
+        "channels.discord.accounts.disabledOverride.voice.tts.openai.apiKey",
+        "channels.discord.accounts.disabledOverride.pluralkit.token",
+      ]),
+    );
+  });
+
+  it("skips top-level Discord voice refs when all enabled accounts override nested voice config", async () => {
+    const snapshot = await prepareSecretsRuntimeSnapshot({
+      config: asConfig({
+        channels: {
+          discord: {
+            voice: {
+              tts: {
+                openai: {
+                  apiKey: {
+                    source: "env",
+                    provider: "default",
+                    id: "DISCORD_UNUSED_BASE_TTS_OPENAI",
+                  },
+                },
+              },
+            },
+            accounts: {
+              enabledOverride: {
+                enabled: true,
+                voice: {
+                  tts: {
+                    openai: {
+                      apiKey: {
+                        source: "env",
+                        provider: "default",
+                        id: "DISCORD_ENABLED_ONLY_TTS_OPENAI",
+                      },
+                    },
+                  },
+                },
+              },
+              disabledInherited: {
+                enabled: false,
+              },
+            },
+          },
+        },
+      }),
+      env: {
+        DISCORD_ENABLED_ONLY_TTS_OPENAI: "enabled-only-tts-openai",
+      },
+      agentDirs: ["/tmp/openclaw-agent-main"],
+      loadAuthStore: () => ({ version: 1, profiles: {} }),
+    });
+
+    expect(
+      snapshot.config.channels?.discord?.accounts?.enabledOverride?.voice?.tts?.openai?.apiKey,
+    ).toBe("enabled-only-tts-openai");
+    expect(snapshot.config.channels?.discord?.voice?.tts?.openai?.apiKey).toEqual({
+      source: "env",
+      provider: "default",
+      id: "DISCORD_UNUSED_BASE_TTS_OPENAI",
+    });
+    expect(snapshot.warnings.map((warning) => warning.path)).toContain(
+      "channels.discord.voice.tts.openai.apiKey",
+    );
+  });
+
+  it("fails when an enabled Discord account override has an unresolved nested ref", async () => {
+    await expect(
+      prepareSecretsRuntimeSnapshot({
+        config: asConfig({
+          channels: {
+            discord: {
+              voice: {
+                tts: {
+                  openai: {
+                    apiKey: { source: "env", provider: "default", id: "DISCORD_BASE_TTS_OK" },
+                  },
+                },
+              },
+              accounts: {
+                enabledOverride: {
+                  enabled: true,
+                  voice: {
+                    tts: {
+                      openai: {
+                        apiKey: {
+                          source: "env",
+                          provider: "default",
+                          id: "DISCORD_ENABLED_OVERRIDE_TTS_MISSING",
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+        env: {
+          DISCORD_BASE_TTS_OK: "base-tts-openai",
+        },
+        agentDirs: ["/tmp/openclaw-agent-main"],
+        loadAuthStore: () => ({ version: 1, profiles: {} }),
+      }),
+    ).rejects.toThrow(
+      'Environment variable "DISCORD_ENABLED_OVERRIDE_TTS_MISSING" is missing or empty.',
+    );
   });
 
   it("does not write inherited auth stores during runtime secret activation", async () => {
