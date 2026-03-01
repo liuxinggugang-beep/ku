@@ -233,7 +233,8 @@
     "node-llama-cpp": "3.16.2"
   },
   "optionalDependencies": {
-    "@discordjs/opus": "^0.10.0"
+    "@discordjs/opus": "^0.10.0",
+    "better-sqlite3": "^11.8.1"
   },
   "engines": {
     "node": ">=22.12.0"
