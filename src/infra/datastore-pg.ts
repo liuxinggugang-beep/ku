@@ -122,7 +122,8 @@ export class PostgresDatastore implements Datastore {
       // Best-effort background preload so future reads hit the cache.
       this._triggerBackgroundPreload();
     }
-    return (cache.get(dbKey) as T) ?? null;
+    const val = cache.get(dbKey);
+    return val != null ? (structuredClone(val) as T) : null;
   }
 
   readWithFallback<T>(key: string, fallback: T): { value: T; exists: boolean } {
@@ -139,31 +140,53 @@ export class PostgresDatastore implements Datastore {
   }
 
   /** Pending background write/delete promises for test assertions. */
-  _pendingWrites: Promise<void>[] = [];
+  _pendingWrites = new Set<Promise<void>>();
+
+  /** Per-key write chain to preserve mutation ordering. */
+  private _writeChains = new Map<string, Promise<void>>();
 
   /** Await all pending background DB writes. Test helper only. */
   async _flushPendingWrites(): Promise<void> {
-    const pending = this._pendingWrites.splice(0);
-    await Promise.allSettled(pending);
+    await Promise.allSettled(this._pendingWrites);
   }
 
   write(key: string, data: unknown): void {
     const dbKey = normalizeKey(key);
+    const prev = cache.get(dbKey);
+    const hadPrev = cache.has(dbKey);
+    const cloned = structuredClone(data);
     // Update cache synchronously so reads see the new value immediately.
-    cache.set(dbKey, structuredClone(data));
-    // Fire-and-forget DB upsert.
-    const p = ensurePool()
-      .then((pool) =>
-        pool.query(
+    cache.set(dbKey, cloned);
+    // Chain DB upsert after any in-flight write for the same key to preserve ordering.
+    const chain = (this._writeChains.get(dbKey) ?? Promise.resolve())
+      .then(async () => {
+        const pool = await ensurePool();
+        await pool.query(
           `insert into ${KV_TABLE} (key, data, updated_at)
            values ($1, $2, now())
            on conflict (key) do update set data = excluded.data, updated_at = excluded.updated_at`,
           [dbKey, data],
-        ),
-      )
-      .then(() => {})
-      .catch((err) => console.warn("[postgres-datastore] background write failed:", err));
-    this._pendingWrites.push(p);
+        );
+      })
+      .catch((err) => {
+        // Revert cache only if no newer write has superseded this one.
+        if (cache.get(dbKey) === cloned) {
+          if (hadPrev) {
+            cache.set(dbKey, prev);
+          } else {
+            cache.delete(dbKey);
+          }
+        }
+        console.warn("[postgres-datastore] background write failed:", err);
+      });
+    this._writeChains.set(dbKey, chain);
+    this._pendingWrites.add(chain);
+    void chain.finally(() => {
+      this._pendingWrites.delete(chain);
+      if (this._writeChains.get(dbKey) === chain) {
+        this._writeChains.delete(dbKey);
+      }
+    });
   }
 
   writeWithBackup(key: string, data: unknown): void {
@@ -177,7 +200,7 @@ export class PostgresDatastore implements Datastore {
     const pool = await ensurePool();
     const dbKey = normalizeKey(key);
 
-    const committed = await withTransaction(pool, async (client) => {
+    const { value } = await withTransaction(pool, async (client) => {
       // Acquire a transaction-scoped advisory lock so that concurrent callers
       // serialize even when the row does not exist yet.  SELECT ... FOR UPDATE
       // only locks existing rows; without this, two concurrent first-time
@@ -198,27 +221,46 @@ export class PostgresDatastore implements Datastore {
            on conflict (key) do update set data = excluded.data, updated_at = excluded.updated_at`,
           [dbKey, result],
         );
-        return result;
+        return { value: result };
       }
-      return undefined;
+      return { value: current };
     });
 
-    // Update cache only after the transaction has committed successfully.
-    if (committed !== undefined) {
-      cache.set(dbKey, structuredClone(committed));
+    // Always reconcile cache with the authoritative DB state observed under lock.
+    if (value !== null) {
+      cache.set(dbKey, structuredClone(value));
+    } else {
+      cache.delete(dbKey);
     }
   }
 
   delete(key: string): void {
     const dbKey = normalizeKey(key);
+    const prev = cache.get(dbKey);
+    const hadPrev = cache.has(dbKey);
     // Update cache synchronously so reads see the deletion immediately.
     cache.delete(dbKey);
-    // Fire-and-forget DB delete.
-    const p = ensurePool()
-      .then((pool) => pool.query(`delete from ${KV_TABLE} where key = $1`, [dbKey]))
-      .then(() => {})
-      .catch((err) => console.warn("[postgres-datastore] background delete failed:", err));
-    this._pendingWrites.push(p);
+    // Chain DB delete after any in-flight write for the same key to preserve ordering.
+    const chain = (this._writeChains.get(dbKey) ?? Promise.resolve())
+      .then(async () => {
+        const pool = await ensurePool();
+        await pool.query(`delete from ${KV_TABLE} where key = $1`, [dbKey]);
+      })
+      .catch((err) => {
+        // Restore cache only if no newer write/delete has superseded this one.
+        if (!cache.has(dbKey) && hadPrev) {
+          cache.set(dbKey, prev);
+        }
+        console.warn("[postgres-datastore] background delete failed:", err);
+      });
+    this._writeChains.set(dbKey, chain);
+    this._pendingWrites.add(chain);
+    void chain.finally(() => {
+      this._pendingWrites.delete(chain);
+      if (this._writeChains.get(dbKey) === chain) {
+        this._writeChains.delete(dbKey);
+      }
+    });
   }
 
   /**

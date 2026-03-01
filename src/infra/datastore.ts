@@ -55,36 +55,38 @@ export interface Datastore {
 // Backend selection
 // ---------------------------------------------------------------------------
 
-export type DatastoreType = "fs" | "postgres";
+export type DatastoreType = "fs" | "database";
 
 /**
  * Resolve the datastore backend type from the environment.
  *
- * Reads `OPENCLAW_DATASTORE` (values: "fs" | "postgres").
+ * Reads `OPENCLAW_DATASTORE` (values: "fs" | "database").
+ * Also accepts shorthand "db".
  * Defaults to "fs" when not set — filesystem is the safe default so that
  * misconfigured deployments never silently fall through to a different backend.
  *
- * When "postgres" is selected, `OPENCLAW_STATE_DB_URL` **must** be present;
+ * When "database" is selected, `OPENCLAW_STATE_DB_URL` **must** be present;
  * otherwise a hard error is thrown to prevent the process from booting with
  * an incomplete configuration.
  */
 export function resolveDatastoreType(): DatastoreType {
+  // TODO: There was a PR comment that requested that we somehow use the name of the database driver as a way to instantiate different types of adapters (datastores)
   const explicit = process.env.OPENCLAW_DATASTORE?.trim().toLowerCase();
-  if (explicit === "postgres" || explicit === "pg") {
+  if (explicit === "database" || explicit === "db") {
     if (!hasStateDbConfigured()) {
       throw new Error(
-        'OPENCLAW_DATASTORE is set to "postgres" but OPENCLAW_STATE_DB_URL is not configured. ' +
-          "Set OPENCLAW_STATE_DB_URL to a valid PostgreSQL connection string or remove OPENCLAW_DATASTORE to use the filesystem backend.",
+        'OPENCLAW_DATASTORE is set to "database" but OPENCLAW_STATE_DB_URL is not configured. ' +
+          "Set OPENCLAW_STATE_DB_URL to a valid database connection string or remove OPENCLAW_DATASTORE to use the filesystem backend.",
       );
     }
-    return "postgres";
+    return "database";
   }
   if (explicit === "fs" || explicit === "filesystem") {
     return "fs";
   }
   if (explicit) {
     throw new Error(
-      `Invalid OPENCLAW_DATASTORE value: "${explicit}". Expected "fs" or "postgres".`,
+      `Invalid OPENCLAW_DATASTORE value: "${explicit}". Expected "fs" or "database".`,
     );
   }
   // Default to filesystem — the safest, zero-configuration backend.
@@ -100,7 +102,7 @@ let _datastore: Datastore | null = null;
 export function getDatastore(): Datastore {
   if (!_datastore) {
     const type = resolveDatastoreType();
-    _datastore = type === "postgres" ? new PostgresDatastore() : new FilesystemDatastore();
+    _datastore = type === "database" ? new PostgresDatastore() : new FilesystemDatastore();
   }
   return _datastore;
 }

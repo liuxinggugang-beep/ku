@@ -37,23 +37,23 @@ describe("resolveDatastoreType", () => {
     expect(resolveDatastoreType()).toBe("fs");
   });
 
-  it("returns postgres when OPENCLAW_DATASTORE is 'postgres' and DB URL is set", () => {
-    process.env.OPENCLAW_DATASTORE = "postgres";
+  it("returns database when OPENCLAW_DATASTORE is 'database' and DB URL is set", () => {
+    process.env.OPENCLAW_DATASTORE = "database";
     process.env.OPENCLAW_STATE_DB_URL = "postgres://localhost/test";
-    expect(resolveDatastoreType()).toBe("postgres");
+    expect(resolveDatastoreType()).toBe("database");
   });
 
-  it("returns postgres when OPENCLAW_DATASTORE is 'pg' and DB URL is set", () => {
-    process.env.OPENCLAW_DATASTORE = "pg";
+  it("returns database when OPENCLAW_DATASTORE is 'db' and DB URL is set", () => {
+    process.env.OPENCLAW_DATASTORE = "db";
     process.env.OPENCLAW_STATE_DB_URL = "postgres://localhost/test";
-    expect(resolveDatastoreType()).toBe("postgres");
+    expect(resolveDatastoreType()).toBe("database");
   });
 
-  it("throws when OPENCLAW_DATASTORE is 'postgres' but OPENCLAW_STATE_DB_URL is not set", () => {
-    process.env.OPENCLAW_DATASTORE = "postgres";
+  it("throws when OPENCLAW_DATASTORE is 'database' but OPENCLAW_STATE_DB_URL is not set", () => {
+    process.env.OPENCLAW_DATASTORE = "database";
     delete process.env.OPENCLAW_STATE_DB_URL;
     expect(() => resolveDatastoreType()).toThrow(
-      /OPENCLAW_DATASTORE is set to "postgres" but OPENCLAW_STATE_DB_URL is not configured/,
+      /OPENCLAW_DATASTORE is set to "database" but OPENCLAW_STATE_DB_URL is not configured/,
     );
   });
 
