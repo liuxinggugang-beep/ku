@@ -1084,6 +1084,7 @@
                   "providers/mistral",
                   "providers/minimax",
                   "providers/opencode",
+                  "providers/together",
                   "providers/glm",
                   "providers/zai",
                   "providers/synthetic",
