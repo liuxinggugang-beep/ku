@@ -582,4 +582,38 @@ describe("feishu_doc image fetch hardening", () => {
       await fs.unlink(localPath);
     }
   });
+
+  it("rejects update_block with empty content before hitting the API", async () => {
+    const registerTool = vi.fn();
+    registerFeishuDocTools({
+      config: {
+        channels: {
+          feishu: {
+            appId: "app_id",
+            appSecret: "app_secret",
+          },
+        },
+      } as any,
+      logger: { debug: vi.fn(), info: vi.fn() } as any,
+      registerTool,
+    } as any);
+
+    const feishuDocTool = registerTool.mock.calls
+      .map((call) => call[0])
+      .map((tool) => (typeof tool === "function" ? tool({}) : tool))
+      .find((tool) => tool.name === "feishu_doc");
+    expect(feishuDocTool).toBeDefined();
+
+    const result = await feishuDocTool.execute("tool-call", {
+      action: "update_block",
+      doc_token: "doc_1",
+      block_id: "block_1",
+      content: "",
+    });
+
+    expect(result.details.error).toMatch(/content must be a non-empty string/);
+    expect(result.details.error).toMatch(/upload_image/);
+    // Guard must fire before any network call
+    expect(blockPatchMock).not.toHaveBeenCalled();
+  });
 });
